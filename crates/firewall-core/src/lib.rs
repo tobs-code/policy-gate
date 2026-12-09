@@ -43,7 +43,7 @@ pub mod stream_scanner;
 
 pub use advisory::{AdvisoryEvent, AdvisoryOpinion, ChannelC};
 pub use conversation::{evaluate_messages, evaluate_messages_windowed};
-pub use profile::FirewallProfile;
+pub use profile::{FirewallProfile, DEFAULT_PERMITTED_INTENTS};
 pub use review::ReviewStats;
 pub use types::*;
 

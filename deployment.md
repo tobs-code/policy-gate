@@ -264,7 +264,7 @@ The egress firewall includes comprehensive test coverage in `crates/firewall-cor
 ### Combined E + F Integration Tests
 - **Channel interaction** (3 tests): Combined PII+framing, framing-only detection, safe response verification
 
-The 1oo2D voter requires both channels to agree on Pass, with either channel able to block independently (fail-closed).
+The 1oo2D voter requires both channels to agree on Pass, with either channel able to block independently (fail-closed). If both channels pass but label the intent differently (`DiagnosticAgreement`), the request is allowed through and queued for operator review by default; `on_diagnostic_agreement = "fail_closed"` blocks it instead.
 
 ---
 

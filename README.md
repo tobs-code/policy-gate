@@ -25,7 +25,7 @@ if (!verdict.isPass) throw new Error(`Blocked: ${verdict.blockReason}`);
 
 Most AI guardrails are probabilistic. They estimate risk — and can be wrong in both directions.
 
-`policy-gate` takes the opposite approach: **only explicitly allowlisted intents pass**. Everything unknown, ambiguous, or disagreed-upon fails closed. The verdict never depends on an LLM or a probability score.
+`policy-gate` takes the opposite approach: **only known-good intent shapes pass**. A prompt that matches no built-in intent pattern is blocked, and so is any prompt the two channels disagree on pass-versus-block. If both channels pass but label the intent differently, the event is flagged for operator review (`DiagnosticAgreement`) — set `on_diagnostic_agreement = "fail_closed"` to block those as well. The verdict never depends on an LLM or a probability score.
 
 ---
 
@@ -33,8 +33,8 @@ Most AI guardrails are probabilistic. They estimate risk — and can be wrong in
 
 | | |
 |---|---|
-| **Deterministic allowlist enforcement** | Only known-good intent shapes pass. Unknown = Block. |
-| **Fail-closed voter (1oo2)** | Two independent channels must agree. Disagreement or fault → Block. |
+| **Deterministic allowlist enforcement** | Only known-good intent shapes pass. Unknown = Block. Narrow the set per tenant with `permitted_intents` or a deployment profile. |
+| **Fail-closed voter (1oo2)** | Fault or pass/block disagreement → Block. Intent-label disagreement (`DiagnosticAgreement`) is logged and passes by default; `fail_closed` blocks it. |
 | **Ingress + Egress firewall** | Validates both prompts and model responses (leakage, PII, framing). |
 | **Multi-tenant policy hub** | Isolated profiles, configs, and audit logs per tenant. |
 | **Shadow mode** | Evaluate without blocking — safe for rollout and observability. |
@@ -57,7 +57,7 @@ Most AI guardrails are probabilistic. They estimate risk — and can be wrong in
               │  normalize                                           │
               │  Channel A: FSM + allowlist ──┐                     │
               │  Channel B: rule engine  ─────┴─► voter ──► PASS    │
-              │                                   (fault/disagree → BLOCK + audit)
+              │                                   (fault / pass-vs-block → BLOCK + audit)
               │                                                      │
    App ◄── policy-gate egress ◄───────────────────────────────────-─┘
               │  Output Channel 1: pattern/PII scan ──┐
@@ -65,7 +65,7 @@ Most AI guardrails are probabilistic. They estimate risk — and can be wrong in
 ```
 
 **Ingress channels (A + B)** — independent techniques, diverse by design to prevent common-cause failure.  
-**Voter** — any disagreement, unknown result, or internal fault → Block.  
+**Voter** — a fault, an unknown result, or a pass/block disagreement → Block. When both channels pass but name different intents (`DiagnosticAgreement`), the request is allowed through and queued for operator review by default (SR-008); `on_diagnostic_agreement = "fail_closed"` turns that into a Block.  
 **Channel C** `[advisory]` — heuristic scoring after the verdict, never changes the outcome.  
 **Channel D** `[optional]` — semantic similarity, advisory-only.
 
@@ -115,10 +115,12 @@ cargo clippy -p firewall-core -- -D warnings
 
 Copy [`firewall.example.toml`](./firewall.example.toml) to `firewall.toml` and adjust.
 
+If `permitted_intents` is omitted, all 13 built-in intent patterns are permitted (the `Default` profile's explicit allowlist). Set it to narrow the set per tenant. Likewise, `on_diagnostic_agreement` defaults to `pass_and_log`; set it to `fail_closed` for high-sensitivity tenants.
+
 Key settings:
 
 ```toml
-# Only these intents may pass
+# Only these intents may pass (omit to allow all built-in patterns)
 permitted_intents = ["QuestionFactual", "TaskCodeGeneration"]
 
 # Block any ambiguous intent for high-sensitivity tenants

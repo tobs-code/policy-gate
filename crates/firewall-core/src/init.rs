@@ -199,13 +199,17 @@ pub fn init_multi_tenant_registry<P: AsRef<std::path::Path>>(
         })?;
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) == Some("toml") {
-            let cfg = config::FirewallConfig::load_from_path(&path).map_err(|e| {
+            let mut cfg = config::FirewallConfig::load_from_path(&path).map_err(|e| {
                 crate::FirewallInitError::PatternCompileFailure(format!(
                     "Failed to load tenant config {}: {}. Init failed (fail-closed).",
                     path.display(),
                     e
                 ))
             })?;
+            // F6: make the default allowlist explicit for directory tenants too.
+            // `permitted_intents = None` in a tenant file means "use the profile
+            // default" everywhere, not "skip the check for this tenant".
+            apply_defaults(&mut cfg, FirewallProfile::Default.permitted_intents());
             let tenant_id = cfg
                 .tenant_id
                 .clone()

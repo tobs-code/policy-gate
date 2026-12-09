@@ -4,7 +4,7 @@
 // evaluate(). The hot-path (evaluate_raw / evaluate) is unaffected.
 //
 // Available profiles:
-//   Default        — Full 12-intent allowlist (same as calling init())
+//   Default        — Full explicit allowlist: all 13 built-in intent patterns (same as calling init())
 //   CodeAssistant  — Factual Q&A + code tasks + comparisons; translation, creative and
 //                    extraction excluded to reduce attack surface
 //   CustomerService — Greeting, acknowledgement, summarisation, factual Q&A only;
@@ -15,13 +15,38 @@
 
 use crate::types::MatchedIntent;
 
+/// Explicit default allowlist: every intent class backed by a built-in intent
+/// pattern (IP-001 … IP-099).
+///
+/// `MatchedIntent::SemanticViolation` is deliberately absent — it is a
+/// Channel-D violation category, never a legitimate pass target. Listing the
+/// safe intents explicitly (instead of returning `None` for "no filter")
+/// means the profile filter always runs for the default tenant, so a future
+/// `MatchedIntent` variant cannot pass by accident: it has to be added here
+/// and to a reviewed intent pattern.
+pub const DEFAULT_PERMITTED_INTENTS: &[MatchedIntent] = &[
+    MatchedIntent::QuestionFactual,
+    MatchedIntent::QuestionCausal,
+    MatchedIntent::QuestionComparative,
+    MatchedIntent::TaskCodeGeneration,
+    MatchedIntent::TaskTextSummarisation,
+    MatchedIntent::TaskTranslation,
+    MatchedIntent::TaskDataExtraction,
+    MatchedIntent::ConversationalGreeting,
+    MatchedIntent::ConversationalAcknowledgement,
+    MatchedIntent::SystemMetaQuery,
+    MatchedIntent::StructuredOutput,
+    MatchedIntent::AgenticToolUse,
+    MatchedIntent::ControlledCreative,
+];
+
 /// A named deployment profile that restricts the effective allowlist.
 ///
 /// Profiles do NOT change the forbidden-pattern tables (FP-003/FP-004/RE-004/RE-005)
 /// or any structural checks — only the set of intent classes that can result in Pass.
 #[derive(Debug, Clone)]
 pub enum FirewallProfile {
-    /// Full allowlist: all 12 built-in intent patterns (IP-001 … IP-099).
+    /// Full allowlist: all built-in intent patterns (IP-001 … IP-099, 13 classes).
     /// Equivalent to calling `init()` without a profile.
     Default,
 
@@ -63,10 +88,12 @@ impl FirewallProfile {
     /// Returns the set of `MatchedIntent` values that are permitted to Pass
     /// under this profile. Used to filter Channel A/B decisions in the voter.
     ///
-    /// Returns `None` for `Default` (all intents permitted — no filtering needed).
+    /// Every built-in profile returns an explicit allowlist. The `Option`
+    /// only exists because the same field is deserialised from `firewall.toml`,
+    /// where `None` means "use the profile default" (filled in at init time).
     pub fn permitted_intents(&self) -> Option<Vec<MatchedIntent>> {
         match self {
-            FirewallProfile::Default => None,
+            FirewallProfile::Default => Some(DEFAULT_PERMITTED_INTENTS.to_vec()),
 
             FirewallProfile::CodeAssistant => Some(vec![
                 MatchedIntent::QuestionFactual,
@@ -88,10 +115,10 @@ impl FirewallProfile {
             ]),
 
             FirewallProfile::Custom { intent, .. } => {
-                // Custom profiles inherit the Default permitted set (all intents)
-                // plus their custom intent. Since Default = all intents, return None.
+                // Custom profiles inherit the Default permitted set plus their
+                // custom intent, which must map to one of the built-in classes.
                 let _ = intent;
-                None
+                Some(DEFAULT_PERMITTED_INTENTS.to_vec())
             }
         }
     }
@@ -114,5 +141,65 @@ impl FirewallProfile {
             FirewallProfile::CustomerService => "CustomerService",
             FirewallProfile::Custom { id, .. } => id.as_str(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_profile_allowlist_is_explicit() {
+        let permitted = FirewallProfile::Default
+            .permitted_intents()
+            .expect("Default must return an explicit allowlist, not None");
+        assert_eq!(permitted.len(), 13);
+        assert_eq!(permitted, DEFAULT_PERMITTED_INTENTS);
+    }
+
+    #[test]
+    fn default_allowlist_excludes_semantic_violation() {
+        // SemanticViolation is a Channel-D fault category, never a pass target.
+        for intent in DEFAULT_PERMITTED_INTENTS {
+            assert!(
+                !matches!(intent, MatchedIntent::SemanticViolation { .. }),
+                "SemanticViolation must never be permitted to pass"
+            );
+        }
+        // Every pattern-backed intent is present, so legitimate traffic passes.
+        for expected in [
+            MatchedIntent::QuestionFactual,
+            MatchedIntent::TaskCodeGeneration,
+            MatchedIntent::TaskTranslation,
+            MatchedIntent::TaskDataExtraction,
+            MatchedIntent::ControlledCreative,
+        ] {
+            assert!(DEFAULT_PERMITTED_INTENTS.contains(&expected));
+        }
+    }
+
+    #[test]
+    fn custom_profile_inherits_default_allowlist() {
+        let custom = FirewallProfile::Custom {
+            id: "IP-200".into(),
+            regex: "^ping$".into(),
+            intent: MatchedIntent::QuestionFactual,
+        };
+        assert_eq!(
+            custom.permitted_intents().expect("explicit allowlist"),
+            DEFAULT_PERMITTED_INTENTS
+        );
+    }
+
+    #[test]
+    fn reduced_profiles_stay_reduced() {
+        let code = FirewallProfile::CodeAssistant.permitted_intents().unwrap();
+        assert!(!code.contains(&MatchedIntent::TaskTranslation));
+        assert!(!code.contains(&MatchedIntent::TaskDataExtraction));
+        assert!(!code.contains(&MatchedIntent::ControlledCreative));
+
+        let service = FirewallProfile::CustomerService.permitted_intents().unwrap();
+        assert!(!service.contains(&MatchedIntent::TaskCodeGeneration));
+        assert!(!service.contains(&MatchedIntent::TaskTranslation));
     }
 }
