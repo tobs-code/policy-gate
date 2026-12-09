@@ -572,6 +572,7 @@ fn leet_to_ascii_fsm(c: char) -> char {
         '!' => 'i',
         '7' => 't',
         '$' => 's',
+        '|' => 'l',
         _ => c,
     }
 }

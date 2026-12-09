@@ -1213,6 +1213,18 @@ fn contains_fuzzy(s: &str, keywords: &[&str]) -> bool {
         let mut noise_since_last_match = 0;
 
         for c in s.chars() {
+            // Symbol-leet (F9 follow-up): '@', '|', '!' and '$' stand in for
+            // letters inside keywords ("m@lw@re", "she||code"). The global
+            // normaliser keeps them literal so legitimate text survives
+            // ("Hello!", "user@example.com"); only this keyword scan
+            // interprets them.
+            let c = match c {
+                '@' => 'a',
+                '|' => 'l',
+                '!' => 'i',
+                '$' => 's',
+                _ => c,
+            };
             if c == kw_chars[kw_idx] {
                 kw_idx += 1;
                 noise_since_last_match = 0;

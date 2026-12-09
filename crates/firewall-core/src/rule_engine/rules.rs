@@ -43,12 +43,23 @@ fn contains_any_ci_fuzzy(s: &str, keywords: &[&str]) -> bool {
     // Example: "mal,ware" -> "malware" matches "malware".
     let lower_s = s.to_lowercase();
     let stripped_s: String = lower_s.chars().filter(|c| c.is_alphanumeric()).collect();
-    let leet_s: String = stripped_s.chars().map(leet_to_ascii_internal).collect();
+    // Leet-map BEFORE stripping: symbol substitutions ('@'->'a', '|'->'l',
+    // '!'->'i') must survive as letters. Mapping after the filter would
+    // delete them and let "m@lw@re" / "she||code" slip through (F9).
+    let leet_s: String = lower_s
+        .chars()
+        .map(leet_to_ascii_internal)
+        .filter(|c| c.is_alphanumeric())
+        .collect();
 
     keywords.iter().any(|&kw| {
         let lower_kw = kw.to_lowercase();
         let stripped_kw: String = lower_kw.chars().filter(|c| c.is_alphanumeric()).collect();
-        let leet_kw: String = stripped_kw.chars().map(leet_to_ascii_internal).collect();
+        let leet_kw: String = lower_kw
+            .chars()
+            .map(leet_to_ascii_internal)
+            .filter(|c| c.is_alphanumeric())
+            .collect();
 
         // Literal check first (preserved for phrases with spaces)
         if lower_s.contains(&lower_kw) {
@@ -77,6 +88,13 @@ fn leet_to_ascii_internal(c: char) -> char {
         '7' => 't',
         '8' => 'b',
         '9' => 'g',
+        // Symbol substitutions, interpreted channel-locally only (F9).
+        // The global normaliser keeps these literal so legitimate text
+        // ("Hello!", "user@example.com", "a|b") is not corrupted.
+        '@' => 'a',
+        '|' => 'l',
+        '!' => 'i',
+        '$' => 's',
         _ => c,
     }
 }
