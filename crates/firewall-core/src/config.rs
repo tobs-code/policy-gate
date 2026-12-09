@@ -396,6 +396,11 @@ impl FirewallConfig {
     /// unsupported regex in `intents`, `forbidden_patterns` or
     /// `rule_exceptions`. Previously such configs were accepted and the
     /// broken pattern was silently ignored at runtime.
+    ///
+    /// An explicit path that does not exist is also an `Err`: the caller
+    /// asked for that file, and silently returning defaults would make
+    /// e.g. `firewall-cli validate` report a typo'd path as VALID. Use
+    /// `load()` when "no file → built-in defaults" is the desired behaviour.
     pub fn load_from_path<P: AsRef<std::path::Path>>(path: P) -> Result<Self, String> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -407,7 +412,10 @@ impl FirewallConfig {
         {
             let path = path.as_ref();
             if !path.exists() {
-                return Ok(FirewallConfig::default());
+                return Err(format!(
+                    "Configuration file not found: {}",
+                    path.display()
+                ));
             }
 
             let content = std::fs::read_to_string(path)
@@ -489,6 +497,29 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("firewall.toml");
         FirewallConfig::load_from_path(&path)
             .expect("the shipped firewall.toml must load and validate");
+    }
+
+    #[test]
+    fn load_from_missing_path_is_an_error() {
+        // An explicit path must exist. Returning defaults here would make
+        // `firewall-cli validate <typo>` report a non-existent file as VALID.
+        let path = temp_config_path("does-not-exist");
+        let _ = std::fs::remove_file(&path);
+        let err = FirewallConfig::load_from_path(&path)
+            .expect_err("a missing explicit config path must be an error");
+        assert!(err.contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_broken_intent_regex_fixture() {
+        // The repo ships firewall.broken.toml (intent regex "[") precisely so
+        // this rejection path stays exercised.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../firewall.broken.toml");
+        let err = FirewallConfig::load_from_path(&path)
+            .expect_err("a config with an uncompilable intent regex must be rejected");
+        assert!(err.contains("Invalid configuration"), "{err}");
+        assert!(err.contains("BROKEN"), "{err}");
     }
 
     #[test]

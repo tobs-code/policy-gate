@@ -98,6 +98,18 @@ fn init_with_profile_internal(
     let profile_intents = profile.permitted_intents();
     
     if let Some(cfg) = injected_config {
+        let mut cfg = cfg;
+        apply_defaults(&mut cfg, profile_intents);
+        // OC-14 / F10: injected configs (WASM, control-plane pushed) must pass
+        // the same validation as file-loaded ones. Without this check a
+        // broken intent regex only surfaces later as a panic in
+        // IntentPattern::matches, i.e. a config-supplied crash.
+        cfg.validate().map_err(|errors| {
+            crate::FirewallInitError::InvalidConfig(format!(
+                "Invalid injected configuration: {}. Init failed (fail-closed).",
+                errors.join("; ")
+            ))
+        })?;
         if let Ok(mut lock) = registry.write() {
             let id = cfg.tenant_id.clone().unwrap_or_else(|| "default".into());
             lock.insert(id, cfg.clone());
@@ -315,5 +327,50 @@ pub(crate) fn apply_defaults(cfg: &mut config::FirewallConfig, profile_intents: 
     if cfg.allow_anonymous_tenants.is_none() {
         // Pillar 5: Default to true for anonymous access if not explicitly disabled.
         cfg.allow_anonymous_tenants = Some(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{IntentEntry, RuleExceptionEntry};
+
+    // F10/OC-14: an injected config (WASM / control-plane path) must fail
+    // init when it does not validate — a broken intent regex would
+    // otherwise panic later in IntentPattern::matches.
+    #[test]
+    fn injected_broken_intent_regex_fails_closed() {
+        let mut cfg = config::FirewallConfig::default();
+        cfg.intents = Some(vec![IntentEntry {
+            id: "BROKEN".into(),
+            intent: MatchedIntent::QuestionFactual,
+            regex: "[".into(),
+        }]);
+
+        let err = init_with_profile_internal(FirewallProfile::Default, Some(cfg))
+            .expect_err("invalid injected config must abort init");
+        assert!(
+            matches!(err, crate::FirewallInitError::InvalidConfig(_)),
+            "expected InvalidConfig, got {err:?}"
+        );
+        assert!(err.to_string().contains("BROKEN"), "{err}");
+    }
+
+    #[test]
+    fn injected_unknown_rule_exception_fails_closed() {
+        let mut cfg = config::FirewallConfig::default();
+        cfg.rule_exceptions = Some(vec![RuleExceptionEntry {
+            rule_id: "RE-4".into(),
+            regex: "x".into(),
+            reason: "typo in rule id".into(),
+        }]);
+
+        let err = init_with_profile_internal(FirewallProfile::Default, Some(cfg))
+            .expect_err("invalid injected config must abort init");
+        assert!(
+            matches!(err, crate::FirewallInitError::InvalidConfig(_)),
+            "expected InvalidConfig, got {err:?}"
+        );
+        assert!(err.to_string().contains("RE-4"), "{err}");
     }
 }
