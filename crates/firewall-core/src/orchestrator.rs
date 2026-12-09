@@ -99,6 +99,8 @@ fn unknown_tenant_block(
         None,
         #[cfg(not(feature = "semantic"))]
         None,
+        Vec::new(),
+        true,
         AuditDetailLevel::Basic,
         tenant_id,
     )
@@ -125,7 +127,7 @@ pub(crate) fn evaluate(
     }
 
     let mut channel_a = ChannelA::evaluate(input, config.as_ref());
-    let mut channel_b = ChannelB::evaluate(input, config.as_ref());
+    let (mut channel_b, rule_exceptions) = ChannelB::evaluate_traced(input, config.as_ref());
 
     #[cfg(feature = "semantic")]
     let (s_tag, s_enf, s_mode) = config
@@ -234,6 +236,11 @@ pub(crate) fn evaluate(
         semantic_similarity,
         #[cfg(not(feature = "semantic"))]
         None,
+        rule_exceptions,
+        config
+            .as_ref()
+            .map(|c| c.audit_required)
+            .unwrap_or(true),
         audit_detail_level(config.as_ref()),
         tenant_id.map(|s| s.to_string()),
     )

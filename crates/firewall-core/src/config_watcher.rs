@@ -39,6 +39,10 @@ static TENANT_FILE_HASHES: OnceLock<RwLock<std::collections::HashMap<String, u64
 static SHUTDOWN_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
 /// Initialize the config watcher with the initial configuration.
+///
+/// Only called from `init()` on non-test builds; in test builds the watcher
+/// thread is deliberately not started.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) fn init_config_watcher(initial_config: config::FirewallConfig) {
     let file_hash = compute_config_hash(&initial_config);
     let snapshot = ConfigSnapshot {

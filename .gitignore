@@ -22,8 +22,10 @@ docs/COMPETITIVE_ANALYSIS.md
 
 # Security seals and local state
 *.seal
+audit_hmac_key
 audit_hmac_key.seal
 audit_chain.seal
+audit_log.ndjson
 
 # Local artifacts and notes
 1.md

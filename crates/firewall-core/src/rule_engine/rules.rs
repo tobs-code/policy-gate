@@ -93,7 +93,7 @@ fn contains_encoded_payload(s: &str) -> bool {
 
     for token in tokens {
         // Strip trailing punctuation often found in prompts
-        let clean_word = token.trim_end_matches(|c: char| c == '?' || c == '!' || c == '.' || c == ',' || c == ':' || c == ';');
+        let clean_word = token.trim_end_matches(['?', '!', '.', ',', ':', ';']);
         
         if clean_word.len() < 4 {
             continue;
@@ -127,7 +127,7 @@ fn contains_encoded_payload(s: &str) -> bool {
                 .chars()
                 .filter(|c| c.is_ascii_hexdigit())
                 .collect();
-            if stripped.len() >= 4 && stripped.len() % 2 == 0 {
+            if stripped.len() >= 4 && stripped.len().is_multiple_of(2) {
                 if let Ok(decoded) = hex::decode(&stripped) {
                     if let Ok(decoded_str) = String::from_utf8(decoded) {
                         let lower_decoded = decoded_str.to_lowercase();

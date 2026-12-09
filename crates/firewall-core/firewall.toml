@@ -1,7 +1,22 @@
 # firewall.toml — Local configuration for policy-gate
 allow_anonymous_tenants = true
 
-[[rule_exceptions]]
-rule_id = "RE-004"
-regex = "(?!.*print\\(sys\\.argv\\))"
-reason = "Operator-Review: Rule Exception for Cluster"
+# Rule exceptions (optional). If `regex` matches the normalised input, the
+# block of the named rule is suppressed and the next rule is evaluated.
+#
+# Rules for `regex`:
+#   - Rust `regex` syntax only. Lookahead/lookbehind (`(?=...)`, `(?!...)`)
+#     are NOT supported and are rejected at load time (OC-14).
+#   - Every exception that fires is recorded in the audit entry as
+#     `rule_exceptions_applied`, so exception-based passes stay traceable.
+#   - An exception only suppresses a block; it does not create a pass. If no
+#     later allow rule matches, the input is still blocked (NoIntentMatch).
+#
+# The previous entry here used the unsupported pattern
+# `(?!.*print\(sys\.argv\))`, which the regex crate cannot compile — it was
+# silently ignored at runtime. Kept as a commented template instead.
+#
+# [[rule_exceptions]]
+# rule_id = "RE-004"
+# regex = '(?i)\bsecurity\s+course\b'
+# reason = "Operator-approved classroom exercise"

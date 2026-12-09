@@ -59,6 +59,7 @@ impl Default for FirewallConfig {
             streaming_egress_enabled: false,
             streaming_egress_final_check: true,
             allowed_tools: None,
+            audit_required: true,
         }
     }
 }
@@ -137,6 +138,16 @@ pub struct FirewallConfig {
     /// If `None` or empty, all tools are permitted (backward compatible).
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
+
+    /// F4: Fail closed when the audit entry cannot be HMACed/persisted.
+    ///
+    /// When `true` (default), a verdict that would otherwise pass is turned
+    /// into a `Block` with `BlockReason::AuditUnavailable`. This is the safe
+    /// default for regulated deployments: an unauditable decision must not be
+    /// acted upon. Set to `false` only for development setups that deliberately
+    /// tolerate a broken audit chain.
+    #[serde(default = "default_audit_required")]
+    pub audit_required: bool,
 }
 
 /// A single intent pattern entry in the configuration.
@@ -164,6 +175,10 @@ pub struct RuleExceptionEntry {
 /// SA-084: Validate regex pattern for ReDoS vulnerabilities
 /// Returns Ok(()) if pattern is safe, Err(reason) if potentially dangerous
 fn default_streaming_egress_final_check() -> bool {
+    true
+}
+
+fn default_audit_required() -> bool {
     true
 }
 
@@ -345,6 +360,9 @@ impl FirewallConfig {
     }
 
     /// Loads the configuration from the default location (firewall.toml).
+    ///
+    /// The loaded configuration is validated (OC-14): an invalid
+    /// `firewall.toml` is an error, not a silent downgrade to defaults.
     pub fn load() -> Result<Self, String> {
         let path = "firewall.toml";
         if std::path::Path::new(path).exists() {
@@ -356,7 +374,12 @@ impl FirewallConfig {
         }
     }
 
-    /// Loads the configuration from an arbitrary path.
+    /// Loads the configuration from an arbitrary path and validates it.
+    ///
+    /// Returns `Err` when the file parses but fails `validate()` — e.g. an
+    /// unsupported regex in `intents`, `forbidden_patterns` or
+    /// `rule_exceptions`. Previously such configs were accepted and the
+    /// broken pattern was silently ignored at runtime.
     pub fn load_from_path<P: AsRef<std::path::Path>>(path: P) -> Result<Self, String> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -374,7 +397,15 @@ impl FirewallConfig {
             let content = std::fs::read_to_string(path)
                 .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
 
-            Self::from_toml_str(&content)
+            let config = Self::from_toml_str(&content)?;
+            config.validate().map_err(|errors| {
+                format!(
+                    "Invalid configuration in {}: {}",
+                    path.display(),
+                    errors.join("; ")
+                )
+            })?;
+            Ok(config)
         }
     }
 
@@ -408,4 +439,90 @@ pub fn set_global_config(config: FirewallConfig) -> Result<(), Box<FirewallConfi
 /// Returns None if init() has not been called yet.
 pub fn get_current_config() -> Option<&'static FirewallConfig> {
     CURRENT_CONFIG.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FirewallConfig;
+
+    fn temp_config_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "policy-gate-cfg-{}-{}.toml",
+            name,
+            std::process::id()
+        ))
+    }
+
+    fn write_and_load(name: &str, content: &str) -> Result<FirewallConfig, String> {
+        let path = temp_config_path(name);
+        std::fs::write(&path, content).expect("write temp config");
+        let result = FirewallConfig::load_from_path(&path);
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    #[test]
+    fn default_config_passes_validation() {
+        FirewallConfig::default()
+            .validate()
+            .expect("built-in defaults must be valid");
+    }
+
+    #[test]
+    fn shipped_firewall_toml_passes_validation() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("firewall.toml");
+        FirewallConfig::load_from_path(&path)
+            .expect("the shipped firewall.toml must load and validate");
+    }
+
+    #[test]
+    fn load_rejects_invalid_rule_exception_regex() {
+        let err = write_and_load(
+            "bad-exception",
+            r#"
+[[rule_exceptions]]
+rule_id = "RE-004"
+regex = "(?!.*print)"
+reason = "lookahead is not supported by the regex crate"
+"#,
+        )
+        .expect_err("invalid exception regex must be rejected at load time");
+
+        assert!(err.contains("Invalid configuration"), "{err}");
+        assert!(err.contains("RE-004"), "{err}");
+    }
+
+    #[test]
+    fn load_accepts_valid_rule_exception() {
+        let cfg = write_and_load(
+            "good-exception",
+            r#"
+[[rule_exceptions]]
+rule_id = "RE-004"
+regex = '(?i)\bsecurity\s+course\b'
+reason = "operator-approved classroom exercise"
+"#,
+        )
+        .expect("valid exception must load");
+
+        let exceptions = cfg.rule_exceptions.expect("exception parsed");
+        assert_eq!(exceptions.len(), 1);
+        assert_eq!(exceptions[0].rule_id, "RE-004");
+    }
+
+    #[test]
+    fn from_toml_str_stays_a_pure_parser() {
+        // Documented contract: parsing does not validate. Callers that want
+        // OC-14 enforcement use load()/load_from_path().
+        let cfg = FirewallConfig::from_toml_str(
+            r#"
+[[rule_exceptions]]
+rule_id = "RE-004"
+regex = "(?!.*print)"
+reason = "invalid but parseable"
+"#,
+        )
+        .expect("parser accepts it");
+        assert!(cfg.validate().is_err());
+    }
 }

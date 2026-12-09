@@ -141,8 +141,8 @@ pub fn bench_evaluate_raw_vs_structured(c: &mut Criterion) {
     });
 
     group.bench_function("evaluate_structured", |b| {
-        let input = firewall_core::PromptInput::new(factual_question()).expect("valid input");
-        b.iter(|| firewall_core::evaluate(input.clone(), 0));
+        let mut input = firewall_core::PromptInput::new(factual_question()).expect("valid input");
+        b.iter(|| firewall_core::evaluate(&mut input, 0));
     });
 
     group.finish();

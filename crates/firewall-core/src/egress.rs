@@ -85,7 +85,7 @@ pub(crate) fn evaluate_output(
         verdict_kind = VerdictKind::EgressBlock;
     }
 
-    let egress_reason =
+    let mut egress_reason =
         structured_egress_reason.or_else(|| egress_reason(&channel_e, &channel_f, &verdict_kind));
 
     if crate::init::get_config_for_tenant(tenant_id)
@@ -113,7 +113,24 @@ pub(crate) fn evaluate_output(
         tenant_id.map(|s| s.to_string()),
     );
 
-    attach_chain_hmac(&mut audit);
+    let audit_required = crate::init::get_config_for_tenant(tenant_id)
+        .map(|c| c.audit_required)
+        .unwrap_or(true);
+
+    if let Err(error) = attach_chain_hmac(&mut audit) {
+        eprintln!("[audit] ERROR: {error}");
+        audit.audit_error = Some(error.to_string());
+        if audit_required {
+            // F4: an egress decision that cannot be audited must fail closed.
+            verdict_kind = VerdictKind::EgressBlock;
+            egress_reason = Some(EgressBlockReason::Other {
+                detail: format!("audit chain unavailable, failing closed: {error}"),
+            });
+            audit.verdict_kind = verdict_kind.clone();
+            audit.egress_verdict = Some(verdict_kind.clone());
+            audit.egress_reason = egress_reason.clone();
+        }
+    }
 
     EgressVerdict {
         kind: verdict_kind.clone(),

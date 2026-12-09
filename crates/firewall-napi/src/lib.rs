@@ -194,6 +194,8 @@ fn stable_block_reason(r: &firewall_core::BlockReason) -> String {
         SemanticTrigger { similarity, reason } => format!("SemanticTrigger:{:.3}:{}", similarity, reason),
         UnknownTenant                   => "UnknownTenant".into(),
         AnchorViolation { detail }      => format!("AnchorViolation:{}", detail),
+        ToolNotAllowed { tool_name, .. } => format!("ToolNotAllowed:{}", tool_name),
+        AuditUnavailable                => "AuditUnavailable".into(),
     }
 }
 

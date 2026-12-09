@@ -3,6 +3,7 @@ name = "firewall-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
+rust-version.workspace = true
 license.workspace = true
 
 [package.metadata]

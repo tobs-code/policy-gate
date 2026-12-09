@@ -3364,10 +3364,12 @@ fn gap4_separator_refinement_api_key_passes() {
 
 #[test]
 fn gap4_separator_refinement_versioned_api_passes() {
-    // Test normalization directly without init
+    // Test normalization directly without init.
+    // Digits must NOT be mapped to letters (SA-045 dropped the global digit
+    // leet mapping so IPs and version strings survive normalisation).
     let (normalized, _) =
         PromptInput::normalise_text("Use API.Key.v2.1 for authentication").unwrap();
-    assert_eq!(normalized, "Use API.Key.vz.l for authentication");
+    assert_eq!(normalized, "Use API.Key.v2.1 for authentication");
 }
 
 #[test]

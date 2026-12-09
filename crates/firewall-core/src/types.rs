@@ -611,28 +611,19 @@ fn confusable_to_ascii(c: char) -> char {
         'ꜰ' => 'f', // U+A730 LATIN LETTER SMALL CAPITAL F
         // ── Letterlike Symbols ────────────────────────────────────────────────
         'ℬ' => 'B', // U+212C SCRIPT CAPITAL B
-        // ── Leet-speak digit substitutions (SA-045) ───────────────────────────
-        // Attackers substitute ASCII digits for visually similar letters to bypass
-        // keyword matching: "m4lw4re", "sh3llc0de", "r00tk1t", "b4ckd00r".
-        // Map the digits to their letter equivalents so FP-003/RE-004 can match.
-        //
-        // ⚠ FALSE-POSITIVE WARNING: This mapping is aggressive. All ASCII digits
-        // 0–9 are remapped, which means numeric strings in otherwise legitimate
-        // prompts are also transformed (e.g. "hello123" → "hellolze").
-        // This is intentional: the normalised form is only used for FP-003/RE-004
-        // keyword matching, never returned to the caller. The trade-off is accepted
-        // because leet-speak obfuscation is a real attack vector and the FP risk
-        // on the keyword-match path is low (legitimate prompts rarely contain
-        // digit-substituted attack keywords). Operators who observe unexpected
-        // blocks on numeric content should review FP-003/RE-004 keyword lists.
-        //
-        // Full mapping: '0'→'o', '1'→'l', '2'→'z', '3'→'e', '4'→'a', '5'→'s',
-        // Full mapping: '@'→'a', '$'→'s', '|'→'l', '!'→'i'
-        // (ASCII digits 0-9 are NOT mapped here to preserve IPs and version numbers)
-        '@' => 'a',
+        // ── ASCII leet substitutions (SA-045) ─────────────────────────────────
+        // Only '$' is mapped globally. It rarely occurs in prose (shell sigil),
+        // and mapping it to 's' is what lets the keyword rules catch
+        // "$hellcode" / "$qlmap"-style obfuscation.
         '$' => 's',
-        '|' => 'l',
-        '!' => 'i',
+        //
+        // '@', '|' and '!' are deliberately NOT mapped here. They occur in
+        // normal text (emails, separators, exclamations), and a global mapping
+        // corrupted the very text both channels match on
+        // ("Hello!" -> "Helloi", "user@example.com" -> "useraexample.com").
+        // Digit and symbol variants are handled channel-locally in
+        // fsm::intent_patterns::leet_to_ascii_fsm and
+        // rule_engine::rules::leet_to_ascii_internal.
         'ℰ' => 'E', // U+2130 SCRIPT CAPITAL E
         'ℱ' => 'F', // U+2131 SCRIPT CAPITAL F
         'ℋ' => 'H', // U+210B SCRIPT CAPITAL H
@@ -928,6 +919,9 @@ pub enum BlockReason {
         tool_name: String,
         allowed_tools: Vec<String>,
     },
+    /// F4: the verdict could not be written to the audit chain and
+    /// `audit_required` is enabled. Fail-closed by design.
+    AuditUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1029,12 +1023,41 @@ pub enum AuditDetailLevel {
     Detailed,
 }
 
+/// A configured rule exception that suppressed a Channel B block.
+///
+/// Recorded so that a pass which only happened because of an exception is
+/// distinguishable from a pass that matched the normal allow rules. Without
+/// this, an exception-triggered pass is invisible in the audit trail
+/// (SA-049: exceptions MUST be auditable).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleExceptionTrace {
+    /// The rule whose block was suppressed (e.g. `RE-004`).
+    pub rule_id: String,
+    /// The exception regex that matched the normalised input.
+    pub regex: String,
+    /// Operator-supplied justification from the config entry.
+    pub reason: String,
+}
+
+/// Current audit-entry schema version.
+///
+/// Bump this whenever a field is added or removed: the audit MAC covers the
+/// serialised shape, so entries from different schemas must not be mixed.
+///
+/// - v4: Added `rule_exceptions_applied` (SA-049)
+///
+/// `audit_error` (F4) is intentionally *not* a schema bump: it is only ever
+/// populated in memory when the entry could **not** be persisted, so persisted
+/// entries never contain it and the canonical MAC shape is unchanged.
+pub const AUDIT_SCHEMA_VERSION: u16 = 4;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEntry {
     /// Schema version — bump when adding/removing fields to enable migration detection.
     /// - v1: Initial schema
     /// - v2: Added channel_a_result, channel_b_result, audit_detail_level fields
     /// - v3: Added tenant_id field for Pillar 5 multi-tenant support
+    /// - v4: Added rule_exceptions_applied (SA-049 exception traceability)
     pub schema_version: u16,
     pub sequence: u64,
     pub ingested_at_ns: u128,
@@ -1078,6 +1101,20 @@ pub struct AuditEntry {
     pub audit_detail_level: AuditDetailLevel,
     /// (v3): Tenant ID for multi-tenant isolation and auditing.
     pub tenant_id: Option<String>,
+    /// (v4): Rule exceptions that suppressed a Channel B block for this input.
+    /// Empty for the overwhelming majority of entries. Non-empty means the
+    /// verdict was reached only because an operator-configured exception
+    /// disabled a rule — this MUST be visible for incident review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_exceptions_applied: Vec<RuleExceptionTrace>,
+    /// (F4): Why the audit entry could not be persisted/HMACed.
+    ///
+    /// `None` means the chain write succeeded. `Some` means the entry is *not*
+    /// part of the durable chain; if `audit_required` is enabled the verdict is
+    /// also forced to `Block` (`BlockReason::AuditUnavailable`).
+    /// Never present in persisted entries, so this does not bump the schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_error: Option<String>,
 }
 
 impl AuditEntry {
@@ -1099,7 +1136,7 @@ impl AuditEntry {
         tenant_id: Option<String>,
     ) -> Self {
         Self {
-            schema_version: 3,
+            schema_version: AUDIT_SCHEMA_VERSION,
             sequence,
             ingested_at_ns,
             decided_at_ns,
@@ -1116,6 +1153,8 @@ impl AuditEntry {
             channel_b_result: None,
             audit_detail_level: AuditDetailLevel::Basic,
             tenant_id,
+            rule_exceptions_applied: Vec::new(),
+            audit_error: None,
         }
     }
 
@@ -1139,7 +1178,7 @@ impl AuditEntry {
         tenant_id: Option<String>,
     ) -> Self {
         Self {
-            schema_version: 3,
+            schema_version: AUDIT_SCHEMA_VERSION,
             sequence,
             ingested_at_ns,
             decided_at_ns,
@@ -1156,6 +1195,8 @@ impl AuditEntry {
             channel_b_result: Some(channel_b_result),
             audit_detail_level: AuditDetailLevel::Detailed,
             tenant_id,
+            rule_exceptions_applied: Vec::new(),
+            audit_error: None,
         }
     }
 

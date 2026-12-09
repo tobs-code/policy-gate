@@ -522,7 +522,7 @@ fn sensitivity_guard(input: &str) -> bool {
         // Check literal
         if lower.contains(&kw_lower) { return true; }
         // Check leet (with and without spaces/dashes for robustness)
-        let kw_compact = kw_lower.replace(' ', "").replace('-', "");
+        let kw_compact = kw_lower.replace([' ', '-'], "");
         leet.contains(&kw_lower) || leet.contains(&kw_compact)
     });
     

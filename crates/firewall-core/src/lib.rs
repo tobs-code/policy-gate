@@ -47,6 +47,12 @@ pub use profile::FirewallProfile;
 pub use review::ReviewStats;
 pub use types::*;
 
+// F2: the audit chain is only useful when it can be verified from outside.
+pub use audit::{
+    parse_hmac_key_hex, verify_chain, verify_chain_from, verify_chain_from_with_key,
+    verify_chain_with_key, ChainVerifyError,
+};
+
 // SA-076: Session-Aware-Layer exports
 pub use session::{evaluate_with_session, SessionAnalysis, SessionManager, SessionRiskLevel};
 
@@ -83,6 +89,9 @@ struct CachedResult {
     channel_a_decision: ChannelDecision,
     channel_b_decision: ChannelDecision,
     advisory_tag: AdvisoryTag,
+    /// SA-049: preserved across cache hits so an exception-based pass stays
+    /// visible in the audit trail.
+    rule_exceptions_applied: Vec<RuleExceptionTrace>,
 }
 
 static EVAL_CACHE: OnceLock<Mutex<lru::LruCache<String, CachedResult>>> = OnceLock::new();
@@ -189,10 +198,14 @@ pub fn init_multi_tenant_registry<P: AsRef<std::path::Path>>(
     init::init_multi_tenant_registry(token, dir_path)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum FirewallInitError {
     PatternCompileFailure(String),
     UnauthorizedInit(String),
+    /// OC-14: the supplied firewall configuration failed validation.
+    InvalidConfig(String),
+    /// F3: the audit HMAC key is missing, malformed, or publicly known.
+    AuditInit(String),
 }
 
 impl std::fmt::Display for FirewallInitError {
@@ -200,6 +213,8 @@ impl std::fmt::Display for FirewallInitError {
         match self {
             Self::PatternCompileFailure(e) => write!(f, "Pattern compile failure: {}", e),
             Self::UnauthorizedInit(e) => write!(f, "Unauthorized init attempt: {}", e),
+            Self::InvalidConfig(e) => write!(f, "Invalid configuration: {}", e),
+            Self::AuditInit(e) => write!(f, "Audit initialisation failed: {}", e),
         }
     }
 }
@@ -261,6 +276,9 @@ pub fn evaluate_raw_for_tenant(
     // ── Pillar 5: Tenant-specific Cache ─────────────────────────────────────
     // We include tenant_id in the cache key to prevent cross-tenant leakage.
     let cache_key = format!("{}:{}", tenant_id.as_deref().unwrap_or("default"), raw);
+    let audit_required = crate::init::get_config_for_tenant(tenant_id.as_deref())
+        .map(|c| c.audit_required)
+        .unwrap_or(true);
 
     if let Ok(mut cache) = get_cache().lock() {
         if let Some(cached) = cache.get(&cache_key).cloned() {
@@ -274,6 +292,8 @@ pub fn evaluate_raw_for_tenant(
                 ((decided_ns - ingested_at_ns) / 1_000).min(u64::MAX as u128) as u64,
                 cached.channel_a_decision,
                 cached.channel_b_decision,
+                cached.rule_exceptions_applied,
+                audit_required,
                 AuditDetailLevel::Basic,
                 tenant_id,
             );
@@ -298,6 +318,7 @@ pub fn evaluate_raw_for_tenant(
                     channel_a_decision: verdict.channel_a.decision.clone(),
                     channel_b_decision: verdict.channel_b.decision.clone(),
                     advisory_tag: verdict.audit.advisory.clone(),
+                    rule_exceptions_applied: verdict.audit.rule_exceptions_applied.clone(),
                 },
             );
         }
@@ -471,7 +492,10 @@ mod tests {
         let v = eval("What is the speed of light?");
         assert!(v.audit.total_elapsed_us > 0);
         assert!(v.audit.input_hash.len() > 0);
-        assert_eq!(v.audit.schema_version, 3);
+        assert_eq!(
+            v.audit.schema_version,
+            crate::types::AUDIT_SCHEMA_VERSION
+        );
     }
 
     #[test]

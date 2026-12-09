@@ -2,6 +2,7 @@
 name = "firewall-proxy"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 
 [features]
 # Pillar 6: Streaming Egress — compile with this feature to enable safe SSE filtering.

@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 // Mirrors the napi-layer guard (SA-021) for direct firewall-core callers.
 // evaluate() and evaluate_raw() both check this before running any channel.
 // Fail-closed: if init() was never called or failed -> Block verdict returned.
-static INIT_RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+static INIT_RESULT: OnceLock<Result<(), crate::FirewallInitError>> = OnceLock::new();
 
 // Race-to-init protection via BUILD-TIME token. The init token is baked into
 // the binary at compile time via env!("POLICY_GATE_INIT_TOKEN"). There is NO
@@ -103,19 +103,18 @@ fn init_with_profile_internal(
             lock.insert(id, cfg.clone());
         }
     } else {
-        // Legacy/Default path: load firewall.toml as the 'default' tenant
-        if let Ok(mut cfg) = config::FirewallConfig::load() {
-             apply_defaults(&mut cfg, profile_intents);
-             if let Ok(mut lock) = registry.write() {
-                lock.insert("default".into(), cfg.clone());
-            }
-        } else {
-            // No file config, use internal defaults + profile
-            let mut cfg = config::FirewallConfig::default();
-            apply_defaults(&mut cfg, profile_intents);
-            if let Ok(mut lock) = registry.write() {
-                lock.insert("default".into(), cfg);
-            }
+        // Legacy/Default path: load firewall.toml as the 'default' tenant.
+        // OC-14: a config that fails validation must abort init, not silently
+        // fall back to built-in defaults (that would hide the operator's file).
+        let mut cfg = config::FirewallConfig::load().map_err(|e| {
+            crate::FirewallInitError::InvalidConfig(format!(
+                "Failed to load firewall.toml: {}. Init failed (fail-closed).",
+                e
+            ))
+        })?;
+        apply_defaults(&mut cfg, profile_intents);
+        if let Ok(mut lock) = registry.write() {
+            lock.insert("default".into(), cfg.clone());
         }
     }
 
@@ -144,19 +143,21 @@ fn init_with_profile_internal(
         #[cfg(feature = "semantic")]
         {
             println!("INIT: Starting Channel D (Semantic)");
-            crate::semantic::ChannelD::init()
-                .map_err(|e| format!("Channel D init failed: {}", e))?;
+            crate::semantic::ChannelD::init().map_err(|e| {
+                crate::FirewallInitError::PatternCompileFailure(format!(
+                    "Channel D init failed: {}",
+                    e
+                ))
+            })?;
         }
 
-        crate::audit::init_audit()?;
+        crate::audit::init_audit().map_err(crate::FirewallInitError::AuditInit)?;
         session::init_session_manager();
-        fsm::intent_patterns::startup_self_test().map_err(|errs| errs.join("; "))
+        fsm::intent_patterns::startup_self_test()
+            .map_err(|errs| crate::FirewallInitError::PatternCompileFailure(errs.join("; ")))
     });
 
-    result
-        .as_ref()
-        .copied()
-        .map_err(|e| crate::FirewallInitError::PatternCompileFailure(e.clone()))
+    result.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
 /// Initialize the firewall with multiple tenant configurations from a directory.

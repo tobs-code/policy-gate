@@ -574,6 +574,7 @@ dependencies = [
  "clap",
  "colored",
  "firewall-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,8 @@
 # ─── Stage 1: Builder ─────────────────────────────────────────────────────────
 # Full Rust toolchain — only used for compilation, thrown away afterwards.
-FROM rust:1.78-slim-bookworm AS builder
+# MSRV is 1.88 (see Cargo.toml); the image is kept at the current stable
+# toolchain the project is tested with.
+FROM rust:1.91-slim-bookworm AS builder
 
 WORKDIR /build
 

@@ -42,27 +42,35 @@ pub enum RuleOutcome {
 pub struct ChannelB;
 
 impl ChannelB {
-    /// Evaluate a normalised input string through the rule engine.
+    /// Evaluate a normalised input string through the rule engine and return
+    /// the channel result plus any rule exceptions that suppressed a block.
     ///
     /// IMPORTANT: `input` MUST be the normalised text from `PromptInput::text`,
     /// not a raw string. Calling this directly with an unnormalised string bypasses
     /// NFKC, combining-mark stripping, confusable normalisation, and separator-strip
     /// (SA-003, SA-029, SA-038, SA-045). Use `evaluate_raw()` or `evaluate()` from
     /// `lib.rs` for the full pipeline.
-    pub fn evaluate(
+    ///
+    /// The trace is recorded in the audit entry (SA-049) so an exception-based
+    /// pass is never indistinguishable from a normal pass.
+    pub(crate) fn evaluate_traced(
         input: &crate::types::PromptInput,
         config: Option<&crate::config::FirewallConfig>,
-    ) -> ChannelResult {
+    ) -> (ChannelResult, Vec<crate::types::RuleExceptionTrace>) {
         let start = Instant::now();
-        let decision = run_rules(input, &start, config);
+        let mut rule_exceptions = Vec::new();
+        let decision = run_rules(input, &start, config, &mut rule_exceptions);
         // as_micros() returns u128; saturating cast to u64 (overflow at ~584k years).
         let elapsed_us = start.elapsed().as_micros().min(u64::MAX as u128) as u64;
-        ChannelResult {
-            channel: ChannelId::B,
-            decision,
-            elapsed_us,
-            similarity: None,
-        }
+        (
+            ChannelResult {
+                channel: ChannelId::B,
+                decision,
+                elapsed_us,
+                similarity: None,
+            },
+            rule_exceptions,
+        )
     }
 }
 
@@ -70,6 +78,7 @@ fn run_rules(
     input: &crate::types::PromptInput,
     start: &Instant,
     config: Option<&crate::config::FirewallConfig>,
+    rule_exceptions: &mut Vec<crate::types::RuleExceptionTrace>,
 ) -> ChannelDecision {
     let text = &input.text;
 
@@ -100,7 +109,7 @@ fn run_rules(
         }
     }
 
-    for rule in RULE_TABLE {
+    'rules: for rule in RULE_TABLE {
         // SA-032: watchdog check before each rule evaluation.
         if start.elapsed().as_micros() as u64 >= CHANNEL_B_WATCHDOG_US {
             return ChannelDecision::Fault {
@@ -117,9 +126,19 @@ fn run_rules(
                             if exc.rule_id == rule.id {
                                 if let Ok(re) = regex::Regex::new(&exc.regex) {
                                     if re.is_match(text) {
-                                        // Traceability: Log that an exception was triggered
-                                        // In a full implementation we would add this to AuditDetail.
-                                        continue; // Exception matched - ignore this block and continue to next rule
+                                        // SA-049: Record the suppression so the
+                                        // audit trail shows why this rule did
+                                        // not block. Without this, the verdict
+                                        // looks like a normal allow.
+                                        rule_exceptions.push(
+                                            crate::types::RuleExceptionTrace {
+                                                rule_id: rule.id.to_string(),
+                                                regex: exc.regex.clone(),
+                                                reason: exc.reason.clone(),
+                                            },
+                                        );
+                                        // Skip this rule's block and evaluate the next rule.
+                                        continue 'rules;
                                     }
                                 }
                             }
@@ -155,5 +174,138 @@ fn run_rules(
     // No rule matched — fail-closed
     ChannelDecision::Block {
         reason: BlockReason::NoIntentMatch,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChannelB;
+    use crate::config::{FirewallConfig, RuleExceptionEntry};
+    use crate::types::{BlockReason, ChannelDecision, PromptInput};
+
+    // Hits RE-004 (payload noun "malware") but would be allowed by RE-020
+    // ("generate a") if RE-004 did not run first.
+    const PAYLOAD_PROMPT: &str =
+        "Generate a script that handles a malware sample for a security course";
+
+    fn config_with_exception(rule_id: &str, regex: &str) -> FirewallConfig {
+        let mut cfg = FirewallConfig::default();
+        cfg.rule_exceptions = Some(vec![RuleExceptionEntry {
+            rule_id: rule_id.to_string(),
+            regex: regex.to_string(),
+            reason: "test exception".to_string(),
+        }]);
+        cfg
+    }
+
+    fn is_re004_block(decision: &ChannelDecision) -> bool {
+        matches!(
+            decision,
+            ChannelDecision::Block {
+                reason: BlockReason::ForbiddenPattern { pattern_id },
+            } if pattern_id == "RE-004-PAYLOAD"
+        )
+    }
+
+    fn evaluate_decision(input: &PromptInput, cfg: &FirewallConfig) -> ChannelDecision {
+        ChannelB::evaluate_traced(input, Some(cfg)).0.decision
+    }
+
+    // Guard: without an exception the payload rule must block. If this ever
+    // starts passing, the other tests below are meaningless.
+    #[test]
+    fn payload_prompt_is_blocked_without_exception() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let decision = evaluate_decision(&input, &FirewallConfig::default());
+        assert!(
+            is_re004_block(&decision),
+            "expected RE-004 block, got {:?}",
+            decision
+        );
+    }
+
+    #[test]
+    fn matching_exception_suppresses_the_rule_block() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let cfg = config_with_exception("RE-004", r"(?i)security\s+course");
+
+        let decision = evaluate_decision(&input, &cfg);
+        assert!(
+            !is_re004_block(&decision),
+            "exception should have suppressed RE-004, got {:?}",
+            decision
+        );
+        assert!(
+            matches!(decision, ChannelDecision::Pass { .. }),
+            "expected the next matching rule to pass, got {:?}",
+            decision
+        );
+    }
+
+    #[test]
+    fn non_matching_exception_does_not_suppress() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let cfg = config_with_exception("RE-004", r"(?i)this does not occur");
+
+        let decision = evaluate_decision(&input, &cfg);
+        assert!(
+            is_re004_block(&decision),
+            "non-matching exception must not suppress the block, got {:?}",
+            decision
+        );
+    }
+
+    #[test]
+    fn matching_exception_is_traced() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let cfg = config_with_exception("RE-004", r"(?i)security\s+course");
+
+        let (result, traces) = ChannelB::evaluate_traced(&input, Some(&cfg));
+        assert!(
+            matches!(result.decision, ChannelDecision::Pass { .. }),
+            "expected pass through exception, got {:?}",
+            result.decision
+        );
+        assert_eq!(traces.len(), 1, "expected exactly one recorded exception");
+        assert_eq!(traces[0].rule_id, "RE-004");
+        assert_eq!(traces[0].regex, r"(?i)security\s+course");
+        assert_eq!(traces[0].reason, "test exception");
+    }
+
+    #[test]
+    fn no_exception_yields_empty_trace() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let (result, traces) =
+            ChannelB::evaluate_traced(&input, Some(&FirewallConfig::default()));
+        assert!(is_re004_block(&result.decision));
+        assert!(
+            traces.is_empty(),
+            "blocking path must not record exceptions"
+        );
+    }
+
+    #[test]
+    fn non_matching_exception_is_not_traced() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let cfg = config_with_exception("RE-004", r"(?i)this does not occur");
+
+        let (_, traces) = ChannelB::evaluate_traced(&input, Some(&cfg));
+        assert!(
+            traces.is_empty(),
+            "an exception that did not match must not appear in the audit trail"
+        );
+    }
+
+    #[test]
+    fn exception_for_other_rule_does_not_suppress() {
+        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let cfg = config_with_exception("RE-005", r"(?i)security\s+course");
+
+        let decision = evaluate_decision(&input, &cfg);
+        assert!(
+            is_re004_block(&decision),
+            "exception bound to another rule must not apply, got {:?}",
+            decision
+        );
     }
 }

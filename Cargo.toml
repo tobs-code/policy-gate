@@ -13,6 +13,12 @@ resolver = "2"
 
 [workspace.package]
 license = "Apache-2.0"
+# MSRV 1.88 — the max of two constraints:
+#   - `usize::is_multiple_of` (Channel B encoded-payload heuristic) needs 1.87
+#   - `napi-build` 2.3 (build-dependency of firewall-napi) needs 1.88
+# `firewall-core` alone builds on 1.87 (verified with rustc 1.87.0); the
+# workspace floor is 1.88 because of the NAPI bindings.
+rust-version = "1.88"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

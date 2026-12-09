@@ -1,0 +1,13 @@
+# Pinned toolchain for the clippy gate and dev builds.
+#
+# Why a pin: `lib.rs` sets `#![deny(clippy::all)]`, so a toolchain bump can turn
+# a green build red without any code change (that is exactly what happened
+# before F11). The gate must be reproducible, not "whatever stable is today".
+#
+# This is NOT the MSRV. MSRV is 1.88 (see `Cargo.toml`); verify it explicitly
+# with `cargo +1.88 check --workspace --all-targets`. Note that clippy on 1.88
+# is broken by the `uninlined_format_args` group move (reverted in 1.89), which
+# is another reason the lint gate runs on this pinned toolchain instead.
+[toolchain]
+channel = "1.91.1"
+components = ["clippy"]
