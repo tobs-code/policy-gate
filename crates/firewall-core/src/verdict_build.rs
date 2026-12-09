@@ -162,37 +162,55 @@ pub(crate) fn build_final_verdict(
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_final_verdict_from_cache(
-    raw: &str,
     sequence: u64,
     verdict_kind: VerdictKind,
     advisory_tag: AdvisoryTag,
     decided_ns: u128,
     total_us: u64,
-    channel_a_decision: ChannelDecision,
-    channel_b_decision: ChannelDecision,
+    channel_a: ChannelResult,
+    channel_b: ChannelResult,
+    input_hash: String,
     rule_exceptions: Vec<crate::types::RuleExceptionTrace>,
     audit_required: bool,
     audit_detail_level: AuditDetailLevel,
     tenant_id: Option<String>,
 ) -> Verdict {
-    let channel_a = ChannelResult {
-        channel: crate::types::ChannelId::A,
-        decision: channel_a_decision,
-        elapsed_us: 0, // Cached hit
-        similarity: None,
-    };
-    let channel_b = ChannelResult {
-        channel: crate::types::ChannelId::B,
-        decision: channel_b_decision,
-        elapsed_us: 0, // Cached hit
-        similarity: None,
-    };
+    // F7: the cached ChannelResults and the input hash of the normalised
+    // text are passed through, so a Detailed tenant gets a Detailed audit
+    // entry on a cache hit too (previously every hit was silently degraded
+    // to Basic and hashed the raw, unnormalised input).
+    //
+    // Channel timings are the one exception: the channels did not run for
+    // this request, so elapsed_us is reported as 0 ("cache hit"), exactly
+    // as before. Preserving the original timings would break the audit
+    // invariant total_elapsed_us >= channel elapsed_us. Decisions and
+    // similarity scores are preserved unchanged.
+    let mut channel_a = channel_a;
+    channel_a.elapsed_us = 0;
+    let mut channel_b = channel_b;
+    channel_b.elapsed_us = 0;
 
     let block_reason = block_reason(&verdict_kind, &channel_a, &channel_b);
-    let input_hash = sha256_hex(raw);
 
     let audit = match audit_detail_level {
-        AuditDetailLevel::Detailed | AuditDetailLevel::Basic => AuditEntry::basic(
+        AuditDetailLevel::Detailed => AuditEntry::detailed(
+            sequence,
+            verdict_kind.clone(),
+            block_reason,
+            input_hash,
+            advisory_tag,
+            None,
+            None,
+            None,
+            None,
+            decided_ns.saturating_sub(total_us as u128 * 1_000), // Approximate ingested_at
+            decided_ns,
+            total_us,
+            channel_a.clone(),
+            channel_b.clone(),
+            tenant_id,
+        ),
+        AuditDetailLevel::Basic => AuditEntry::basic(
             sequence,
             verdict_kind.clone(),
             block_reason,
@@ -232,7 +250,7 @@ pub(crate) fn build_final_verdict_from_cache(
 mod tests {
     use super::*;
     use crate::types::{
-        ChannelId, MatchedIntent, RuleExceptionTrace, VerdictKind,
+        ChannelId, ChannelResult, MatchedIntent, RuleExceptionTrace, VerdictKind,
     };
 
     fn pass_result(channel: ChannelId) -> ChannelResult {
@@ -315,6 +333,76 @@ mod tests {
         assert!(json.contains("rule_exceptions_applied"));
         assert!(json.contains("RE-004"));
         assert!(json.contains("operator approved"));
+    }
+
+    fn timed_result(channel: ChannelId, elapsed_us: u64) -> ChannelResult {
+        ChannelResult {
+            channel,
+            decision: ChannelDecision::Pass {
+                intent: MatchedIntent::ConversationalGreeting,
+            },
+            elapsed_us,
+            similarity: Some(0.5),
+        }
+    }
+
+    // F7: a cache hit must rebuild the audit entry at the configured detail
+    // level, with the cached channel results and input hash intact.
+    #[test]
+    fn cache_hit_preserves_detailed_audit() {
+        let a = timed_result(ChannelId::A, 42);
+        let b = timed_result(ChannelId::B, 43);
+        let verdict = build_final_verdict_from_cache(
+            2,
+            VerdictKind::Pass,
+            AdvisoryTag::None,
+            1_000,
+            5,
+            a.clone(),
+            b.clone(),
+            "cached-hash".into(),
+            vec![trace()],
+            false,
+            AuditDetailLevel::Detailed,
+            None,
+        );
+
+        assert_eq!(verdict.audit.audit_detail_level, AuditDetailLevel::Detailed);
+        assert_eq!(verdict.audit.input_hash, "cached-hash");
+        // Decisions and similarity survive the cache; timings are zeroed
+        // because the channels did not run for this request.
+        let audited_a = verdict.audit.channel_a_result.as_ref().expect("detailed");
+        assert_eq!(audited_a.decision, a.decision);
+        assert_eq!(audited_a.similarity, a.similarity);
+        assert_eq!(audited_a.elapsed_us, 0);
+        let audited_b = verdict.audit.channel_b_result.as_ref().expect("detailed");
+        assert_eq!(audited_b.decision, b.decision);
+        assert_eq!(audited_b.elapsed_us, 0);
+        assert_eq!(verdict.channel_a.elapsed_us, 0);
+        assert_eq!(verdict.audit.rule_exceptions_applied.len(), 1);
+    }
+
+    #[test]
+    fn cache_hit_basic_stays_basic() {
+        let verdict = build_final_verdict_from_cache(
+            2,
+            VerdictKind::Pass,
+            AdvisoryTag::None,
+            1_000,
+            5,
+            timed_result(ChannelId::A, 42),
+            timed_result(ChannelId::B, 43),
+            "cached-hash".into(),
+            Vec::new(),
+            false,
+            AuditDetailLevel::Basic,
+            None,
+        );
+
+        assert_eq!(verdict.audit.audit_detail_level, AuditDetailLevel::Basic);
+        assert!(verdict.audit.channel_a_result.is_none());
+        assert!(verdict.audit.channel_b_result.is_none());
+        assert_eq!(verdict.audit.input_hash, "cached-hash");
     }
 
     #[test]

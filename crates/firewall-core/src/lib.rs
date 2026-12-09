@@ -83,12 +83,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Represents the stable, cacheable part of a safety verdict.
 /// Excludes call-specific metadata like sequence numbers, timestamps, and audit HMACs.
+///
+/// The full `ChannelResult`s (decision + similarity; elapsed is zeroed on
+/// a hit because the channels did not run for that request) and the input
+/// hash of the normalised text are cached so a cache hit can rebuild a
+/// faithful audit entry at whatever detail level the tenant configured
+/// (F7: previously hits always degraded to Basic and hashed the raw input).
 #[derive(Clone, Debug)]
 struct CachedResult {
     kind: VerdictKind,
-    channel_a_decision: ChannelDecision,
-    channel_b_decision: ChannelDecision,
+    channel_a: ChannelResult,
+    channel_b: ChannelResult,
     advisory_tag: AdvisoryTag,
+    input_hash: String,
     /// SA-049: preserved across cache hits so an exception-based pass stays
     /// visible in the audit trail.
     rule_exceptions_applied: Vec<RuleExceptionTrace>,
@@ -276,25 +283,29 @@ pub fn evaluate_raw_for_tenant(
     // ── Pillar 5: Tenant-specific Cache ─────────────────────────────────────
     // We include tenant_id in the cache key to prevent cross-tenant leakage.
     let cache_key = format!("{}:{}", tenant_id.as_deref().unwrap_or("default"), raw);
-    let audit_required = crate::init::get_config_for_tenant(tenant_id.as_deref())
-        .map(|c| c.audit_required)
-        .unwrap_or(true);
+    let tenant_cfg = crate::init::get_config_for_tenant(tenant_id.as_deref());
+    let audit_required = tenant_cfg.as_ref().map(|c| c.audit_required).unwrap_or(true);
+    // F7: honour the tenant's configured detail level on cache hits instead
+    // of silently degrading Detailed to Basic.
+    let audit_detail_level = tenant_cfg
+        .and_then(|c| c.audit_detail_level)
+        .unwrap_or(AuditDetailLevel::Basic);
 
     if let Ok(mut cache) = get_cache().lock() {
         if let Some(cached) = cache.get(&cache_key).cloned() {
             let decided_ns = now_ns();
             return verdict_build::build_final_verdict_from_cache(
-                &raw,
                 sequence,
                 cached.kind,
                 cached.advisory_tag,
                 decided_ns,
                 ((decided_ns - ingested_at_ns) / 1_000).min(u64::MAX as u128) as u64,
-                cached.channel_a_decision,
-                cached.channel_b_decision,
+                cached.channel_a,
+                cached.channel_b,
+                cached.input_hash,
                 cached.rule_exceptions_applied,
                 audit_required,
-                AuditDetailLevel::Basic,
+                audit_detail_level,
                 tenant_id,
             );
         }
@@ -315,9 +326,10 @@ pub fn evaluate_raw_for_tenant(
                 cache_key,
                 CachedResult {
                     kind: verdict.kind.clone(),
-                    channel_a_decision: verdict.channel_a.decision.clone(),
-                    channel_b_decision: verdict.channel_b.decision.clone(),
+                    channel_a: verdict.channel_a.clone(),
+                    channel_b: verdict.channel_b.clone(),
                     advisory_tag: verdict.audit.advisory.clone(),
+                    input_hash: verdict.audit.input_hash.clone(),
                     rule_exceptions_applied: verdict.audit.rule_exceptions_applied.clone(),
                 },
             );
