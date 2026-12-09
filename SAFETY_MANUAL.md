@@ -141,7 +141,7 @@ States: `Init → Tokenizing → IntentClassify → PatternMatch → Blocking`
 | PatternMatch   | Allowlist regex match (IP-001…IP-099); post-match guards for IP-050/IP-099                                                               | NoIntentMatch           |
 | Blocking       | Terminal Block emission                                                                                                                  | NoIntentMatch           |
 
-Watchdog: 50 ms deadline via `Clock` trait (release). Debug builds use 500 ms to accommodate regex `OnceLock` compilation on first call. Expiry → `Fault { WatchdogFired }` → voter blocks.
+Watchdog: 50 ms deadline via `Clock` trait (release). Debug builds use 500 ms to accommodate regex `OnceLock` compilation on first call. Expiry → `Fault { WatchdogFired }` → voter blocks. The deadline is cooperative (checked at state entries and between pattern/keyword/guard evaluations, not preemptively): overshoot is bounded by a single matcher call — the regex crate runs in linear time over the ≤8192-byte input. A hard wall-clock bound additionally requires the external process watchdog (SA-022, `deployment.md`).
 
 RE-002/FP-006 hardening includes normalized chat-template markers in addition to the literal forms. This closes the case where confusable normalization turns `<|system|>` into `<lsysteml>` and similar variants before the forbidden-pattern checks run.
 

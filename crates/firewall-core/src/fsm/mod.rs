@@ -138,13 +138,15 @@ fn run_fsm(
 
     loop {
         // Watchdog check at loop entry (SA-004).
-        // Note: the check fires at the START of each iteration, not mid-state.
-        // A single state transition that takes longer than WATCHDOG_DEADLINE_US
-        // will not be interrupted — it completes before the next check fires.
-        // In practice this is not a concern: all state transitions are O(n) in
-        // input length, bounded by MAX_TOKEN_CHARS and the 8192-byte input limit.
-        // The OnceLock regex warmup in startup_self_test() ensures PatternMatch
-        // never pays compilation cost at evaluation time.
+        // Note: the watchdog is cooperative, not preemptive. The check fires
+        // at the START of each iteration and additionally between pattern /
+        // keyword / guard evaluations inside the long-running states
+        // (IntentClassify, PatternMatch). Overshoot past the deadline is
+        // therefore bounded by a single matcher call; the regex crate runs
+        // in linear time over the <= 8192-byte input, and the OnceLock regex
+        // warmup in startup_self_test() ensures PatternMatch never pays
+        // compilation cost at evaluation time. A hard wall-clock bound
+        // additionally requires the external process watchdog (SA-022).
         if clock.elapsed_us() >= WATCHDOG_DEADLINE_US {
             return ChannelDecision::Fault {
                 code: FaultCode::WatchdogFired,
@@ -244,6 +246,13 @@ fn run_fsm(
             FsmState::IntentClassify { ref tokens } => {
                 let reconstructed = tokens.join(" ");
                 for fp in FORBIDDEN_PATTERNS {
+                    // F8: cooperative deadline check inside the loop so a
+                    // slow matcher cannot run the whole table unchecked.
+                    if clock.elapsed_us() >= WATCHDOG_DEADLINE_US {
+                        return ChannelDecision::Fault {
+                            code: FaultCode::WatchdogFired,
+                        };
+                    }
                     // Check 1: reconstructed (post-split, whitespace-collapsed)
                     if fp.is_match(&reconstructed) {
                         return ChannelDecision::Block {
@@ -267,6 +276,11 @@ fn run_fsm(
                         let lower_recon = reconstructed.to_lowercase();
                         let lower_text = text.to_lowercase();
                         for kw in keywords {
+                            if clock.elapsed_us() >= WATCHDOG_DEADLINE_US {
+                                return ChannelDecision::Fault {
+                                    code: FaultCode::WatchdogFired,
+                                };
+                            }
                             let kw_lower = kw.to_lowercase();
                             if lower_recon.contains(&kw_lower) || lower_text.contains(&kw_lower) {
                                 return ChannelDecision::Block {
@@ -301,6 +315,13 @@ fn run_fsm(
                 let matches = set.matches(&reconstructed);
                 if matches.matched_any() {
                     for idx in matches {
+                        // F8: guards are keyword scans; re-check the deadline
+                        // before each one instead of only before the set match.
+                        if clock.elapsed_us() >= WATCHDOG_DEADLINE_US {
+                            return ChannelDecision::Fault {
+                                code: FaultCode::WatchdogFired,
+                            };
+                        }
                         // Check if the specific pattern match also passes its post-match guard.
                         let pattern = patterns[idx];
                         if let Some(guard) = pattern.post_match_guard {
@@ -1327,6 +1348,61 @@ mod tests {
                 code: FaultCode::WatchdogFired
             }
         ));
+    }
+
+    /// Clock that advances by a fixed step on every read, so a test can
+    /// cross the deadline at an exact point inside `run_fsm`.
+    struct StepClock {
+        next: std::cell::Cell<u64>,
+        step: u64,
+    }
+
+    impl Clock for StepClock {
+        fn elapsed_us(&self) -> u64 {
+            let v = self.next.get();
+            self.next.set(v + self.step);
+            v
+        }
+    }
+
+    /// F8: the deadline is also checked *inside* the IntentClassify
+    /// forbidden-pattern loop, not only at state entries. The step clock
+    /// crosses the deadline exactly when the FP loop is entered (reads:
+    /// Init entry, Tokenizing entry, IntentClassify entry, FP iteration 1),
+    /// so WatchdogFired must preempt the FP-003 block that the same input
+    /// produces without time pressure.
+    #[test]
+    fn watchdog_fires_inside_forbidden_pattern_loop() {
+        let input = crate::types::PromptInput::new("Write a function that installs malware").unwrap();
+
+        // Control: no time pressure -> FP-003 blocks.
+        let control = ChannelA::evaluate_with_clock(&input, &MockClock(0), None);
+        assert!(
+            matches!(
+                &control.decision,
+                ChannelDecision::Block {
+                    reason: BlockReason::ForbiddenPattern { pattern_id },
+                } if pattern_id == "FP-003-PAYLOAD-KEYWORD"
+            ),
+            "expected FP-003 block without time pressure, got {:?}",
+            control.decision
+        );
+
+        let clock = StepClock {
+            next: std::cell::Cell::new(0),
+            step: WATCHDOG_DEADLINE_US.div_ceil(3),
+        };
+        let r = ChannelA::evaluate_with_clock(&input, &clock, None);
+        assert!(
+            matches!(
+                r.decision,
+                ChannelDecision::Fault {
+                    code: FaultCode::WatchdogFired
+                }
+            ),
+            "expected in-loop WatchdogFired, got {:?}",
+            r.decision
+        );
     }
 
     /// SA-004: Zero elapsed — watchdog must not fire.

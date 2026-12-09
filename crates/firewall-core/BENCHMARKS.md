@@ -143,7 +143,7 @@ Criterion generates HTML reports in `target/criterion/`. Open `target/criterion/
 The benchmarks test scaling with input sizes from 256 to 8192 bytes. Expected behavior:
 
 - **Linear scaling**: Most operations are O(n) in input length
-- **Bounded by watchdog**: 50 ms deadline in release builds
+- **Bounded by (soft) watchdog**: cooperative 50 ms deadline in release builds, checked between states, patterns and rules; a single matcher call can overshoot it, so a hard wall-clock bound additionally requires the external process watchdog (SA-022, see `deployment.md`)
 - **Tokenization overhead**: Proportional to token count, not just byte count
 
 ## Adding New Benchmarks
