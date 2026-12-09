@@ -340,12 +340,14 @@ mod tests {
     // otherwise panic later in IntentPattern::matches.
     #[test]
     fn injected_broken_intent_regex_fails_closed() {
-        let mut cfg = config::FirewallConfig::default();
-        cfg.intents = Some(vec![IntentEntry {
-            id: "BROKEN".into(),
-            intent: MatchedIntent::QuestionFactual,
-            regex: "[".into(),
-        }]);
+        let cfg = config::FirewallConfig {
+            intents: Some(vec![IntentEntry {
+                id: "BROKEN".into(),
+                intent: MatchedIntent::QuestionFactual,
+                regex: "[".into(),
+            }]),
+            ..config::FirewallConfig::default()
+        };
 
         let err = init_with_profile_internal(FirewallProfile::Default, Some(cfg))
             .expect_err("invalid injected config must abort init");
@@ -358,12 +360,14 @@ mod tests {
 
     #[test]
     fn injected_unknown_rule_exception_fails_closed() {
-        let mut cfg = config::FirewallConfig::default();
-        cfg.rule_exceptions = Some(vec![RuleExceptionEntry {
-            rule_id: "RE-4".into(),
-            regex: "x".into(),
-            reason: "typo in rule id".into(),
-        }]);
+        let cfg = config::FirewallConfig {
+            rule_exceptions: Some(vec![RuleExceptionEntry {
+                rule_id: "RE-4".into(),
+                regex: "x".into(),
+                reason: "typo in rule id".into(),
+            }]),
+            ..config::FirewallConfig::default()
+        };
 
         let err = init_with_profile_internal(FirewallProfile::Default, Some(cfg))
             .expect_err("invalid injected config must abort init");

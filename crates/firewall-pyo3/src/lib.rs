@@ -10,12 +10,12 @@
 use firewall_core::{evaluate_messages, evaluate_output, evaluate_raw, init, next_sequence, ChatMessage, PromptInput};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyAny, PyDict, PyList};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn verdict_to_dict(py: Python<'_>, v: firewall_core::Verdict) -> PyResult<PyObject> {
-    let d = PyDict::new_bound(py);
+fn verdict_to_dict<'py>(py: Python<'py>, v: firewall_core::Verdict) -> PyResult<Bound<'py, PyAny>> {
+    let d = PyDict::new(py);
     d.set_item("is_pass", v.is_pass())?;
     d.set_item("verdict_kind", format!("{:?}", v.kind))?;
     d.set_item("sequence", v.audit.sequence)?;
@@ -25,7 +25,7 @@ fn verdict_to_dict(py: Python<'_>, v: firewall_core::Verdict) -> PyResult<PyObje
 
     // block_reason — structured dict or None
     if let Some(br) = &v.audit.block_reason {
-        let br_dict = PyDict::new_bound(py);
+        let br_dict = PyDict::new(py);
         match br {
             firewall_core::BlockReason::ForbiddenPattern { pattern_id } => {
                 br_dict.set_item("type", "ForbiddenPattern")?;
@@ -50,7 +50,7 @@ fn verdict_to_dict(py: Python<'_>, v: firewall_core::Verdict) -> PyResult<PyObje
         d.set_item("block_reason", py.None())?;
     }
 
-    Ok(d.into())
+    Ok(d.into_any())
 }
 
 // ─── Python module ────────────────────────────────────────────────────────────
@@ -58,12 +58,12 @@ fn verdict_to_dict(py: Python<'_>, v: firewall_core::Verdict) -> PyResult<PyObje
 /// Initialise the firewall. Must be called before evaluate_raw() or evaluate_messages().
 /// Raises RuntimeError if any safety-critical pattern fails to compile.
 /// Safe to call multiple times — returns cached result after first call.
-fn egress_verdict_to_dict(py: Python<'_>, v: firewall_core::EgressVerdict) -> PyResult<PyObject> {
-    let d = PyDict::new_bound(py);
+fn egress_verdict_to_dict<'py>(py: Python<'py>, v: firewall_core::EgressVerdict) -> PyResult<Bound<'py, PyAny>> {
+    let d = PyDict::new(py);
     d.set_item("is_pass", v.is_pass())?;
     d.set_item("verdict_kind", format!("{:?}", v.kind))?;
     if let Some(reason) = &v.egress_reason {
-        let reason_dict = PyDict::new_bound(py);
+        let reason_dict = PyDict::new(py);
         match reason {
             firewall_core::EgressBlockReason::SystemPromptLeakage { detail } => {
                 reason_dict.set_item("type", "SystemPromptLeakage")?;
@@ -90,7 +90,7 @@ fn egress_verdict_to_dict(py: Python<'_>, v: firewall_core::EgressVerdict) -> Py
     } else {
         d.set_item("egress_reason", py.None())?;
     }
-    Ok(d.into())
+    Ok(d.into_any())
 }
 
 #[pyfunction(name = "init")]
@@ -107,7 +107,7 @@ fn firewall_init() -> PyResult<()> {
 ///
 /// Raises RuntimeError if the firewall was not initialised.
 #[pyfunction(name = "evaluate_raw")]
-fn firewall_evaluate_raw(py: Python<'_>, text: String) -> PyResult<PyObject> {
+fn firewall_evaluate_raw<'py>(py: Python<'py>, text: String) -> PyResult<Bound<'py, PyAny>> {
     let v = evaluate_raw(text, next_sequence());
     verdict_to_dict(py, v)
 }
@@ -122,12 +122,12 @@ fn firewall_evaluate_raw(py: Python<'_>, text: String) -> PyResult<PyObject> {
 ///
 /// Raises RuntimeError if the firewall was not initialised or messages are malformed.
 #[pyfunction(name = "evaluate_messages")]
-fn firewall_evaluate_messages(py: Python<'_>, messages: &Bound<'_, PyList>) -> PyResult<PyObject> {
+fn firewall_evaluate_messages<'py>(py: Python<'py>, messages: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyAny>> {
     let base_seq = next_sequence();
 
     let mut chat_messages: Vec<ChatMessage> = Vec::with_capacity(messages.len());
     for (i, item) in messages.iter().enumerate() {
-        let d = item.downcast::<PyDict>().map_err(|_| {
+        let d = item.cast::<PyDict>().map_err(|_| {
             PyRuntimeError::new_err(format!("messages[{i}] must be a dict with 'role' and 'content'"))
         })?;
         let role: String = d.get_item("role")
@@ -143,18 +143,18 @@ fn firewall_evaluate_messages(py: Python<'_>, messages: &Bound<'_, PyList>) -> P
 
     let cv = evaluate_messages(&chat_messages, base_seq);
 
-    let result = PyDict::new_bound(py);
+    let result = PyDict::new(py);
     result.set_item("is_pass", cv.is_pass)?;
     result.set_item("first_block_index",
         cv.first_block_index.map(|i| i as i64).unwrap_or(-1))?;
 
-    let verdicts_list = PyList::empty_bound(py);
+    let verdicts_list = PyList::empty(py);
     for v in cv.verdicts {
         verdicts_list.append(verdict_to_dict(py, v)?)?;
     }
     result.set_item("verdicts", verdicts_list)?;
 
-    Ok(result.into())
+    Ok(result.into_any())
 }
 
 /// Evaluate an LLM response against the original prompt.
@@ -162,7 +162,7 @@ fn firewall_evaluate_messages(py: Python<'_>, messages: &Bound<'_, PyList>) -> P
 /// Returns a dict with keys:
 ///   is_pass (bool), verdict_kind (str), egress_reason (dict|None)
 #[pyfunction(name = "evaluate_output")]
-fn firewall_evaluate_output(py: Python<'_>, prompt: String, response: String) -> PyResult<PyObject> {
+fn firewall_evaluate_output<'py>(py: Python<'py>, prompt: String, response: String) -> PyResult<Bound<'py, PyAny>> {
     let prompt = PromptInput::new(prompt)
         .map_err(|e| PyRuntimeError::new_err(format!("invalid prompt for egress evaluation: {:?}", e)))?;
     let v = evaluate_output(&prompt, &response, next_sequence())

@@ -202,13 +202,14 @@ mod tests {
     const GIANT_TOKEN_EXCEPTION: &str = r"a{500,}";
 
     fn config_with_exception(rule_id: &str, regex: &str) -> FirewallConfig {
-        let mut cfg = FirewallConfig::default();
-        cfg.rule_exceptions = Some(vec![RuleExceptionEntry {
-            rule_id: rule_id.to_string(),
-            regex: regex.to_string(),
-            reason: "test exception".to_string(),
-        }]);
-        cfg
+        FirewallConfig {
+            rule_exceptions: Some(vec![RuleExceptionEntry {
+                rule_id: rule_id.to_string(),
+                regex: regex.to_string(),
+                reason: "test exception".to_string(),
+            }]),
+            ..FirewallConfig::default()
+        }
     }
 
     fn is_re001_block(decision: &ChannelDecision) -> bool {

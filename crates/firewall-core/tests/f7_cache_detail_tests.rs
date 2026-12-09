@@ -10,9 +10,11 @@ use firewall_core::{
 
 #[test]
 fn cache_hit_preserves_detailed_audit_level() {
-    let mut cfg = FirewallConfig::default();
-    cfg.tenant_id = Some("f7-detailed".into());
-    cfg.audit_detail_level = Some(AuditDetailLevel::Detailed);
+    let cfg = FirewallConfig {
+        tenant_id: Some("f7-detailed".into()),
+        audit_detail_level: Some(AuditDetailLevel::Detailed),
+        ..FirewallConfig::default()
+    };
     init_with_config(env!("POLICY_GATE_INIT_TOKEN"), cfg).expect("init with detailed tenant");
 
     // Unique-ish prompt + unique tenant: first call evaluates, second call

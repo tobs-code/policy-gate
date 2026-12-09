@@ -503,7 +503,7 @@ mod tests {
     fn audit_entry_present() {
         let v = eval("What is the speed of light?");
         assert!(v.audit.total_elapsed_us > 0);
-        assert!(v.audit.input_hash.len() > 0);
+        assert!(!v.audit.input_hash.is_empty());
         assert_eq!(
             v.audit.schema_version,
             crate::types::AUDIT_SCHEMA_VERSION
@@ -638,7 +638,7 @@ mod tests {
             );
         }
         assert!(v_de.is_pass(), "German factual question should pass");
-        assert!(v_de.audit.input_hash.len() > 0);
+        assert!(!v_de.audit.input_hash.is_empty());
         // "Wer ist " translates to "who is ", matching IP-001/RE-010
 
         // French

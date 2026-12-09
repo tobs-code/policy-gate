@@ -319,9 +319,10 @@ mod tests {
     #[test]
     fn test_config_hash_changes_with_keywords() {
         let config1 = config::FirewallConfig::default();
-        let mut config2 = config::FirewallConfig::default();
-
-        config2.forbidden_keywords = Some(vec!["test".to_string()]);
+        let config2 = config::FirewallConfig {
+            forbidden_keywords: Some(vec!["test".to_string()]),
+            ..config::FirewallConfig::default()
+        };
 
         assert_ne!(compute_config_hash(&config1), compute_config_hash(&config2));
     }
