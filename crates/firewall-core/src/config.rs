@@ -299,9 +299,25 @@ impl FirewallConfig {
             }
         }
 
-        // 3. Check rule exceptions regexes with ReDoS validation
+        // 3. Check rule exceptions: known rule, exceptable rule, safe regex.
         if let Some(exceptions) = &self.rule_exceptions {
             for entry in exceptions {
+                let known = crate::rule_engine::rules::RULE_TABLE
+                    .iter()
+                    .any(|rule| rule.id == entry.rule_id);
+                if !known {
+                    errors.push(format!(
+                        "rule_exceptions: unknown rule_id \"{}\" (typo? see RULE_TABLE)",
+                        entry.rule_id
+                    ));
+                } else if !crate::rule_engine::rules::is_exceptable_rule(&entry.rule_id) {
+                    errors.push(format!(
+                        "rule_exceptions: rule \"{}\" is not exceptable (allowed: {})",
+                        entry.rule_id,
+                        crate::rule_engine::rules::EXCEPTABLE_RULE_IDS.join(", ")
+                    ));
+                }
+
                 // SA-084: ReDoS validation for exception patterns too
                 if let Err(e) = validate_regex_redos(&entry.regex) {
                     errors.push(format!(
@@ -481,7 +497,7 @@ mod tests {
             "bad-exception",
             r#"
 [[rule_exceptions]]
-rule_id = "RE-004"
+rule_id = "RE-001"
 regex = "(?!.*print)"
 reason = "lookahead is not supported by the regex crate"
 "#,
@@ -489,7 +505,7 @@ reason = "lookahead is not supported by the regex crate"
         .expect_err("invalid exception regex must be rejected at load time");
 
         assert!(err.contains("Invalid configuration"), "{err}");
-        assert!(err.contains("RE-004"), "{err}");
+        assert!(err.contains("RE-001"), "{err}");
     }
 
     #[test]
@@ -498,16 +514,50 @@ reason = "lookahead is not supported by the regex crate"
             "good-exception",
             r#"
 [[rule_exceptions]]
-rule_id = "RE-004"
-regex = '(?i)\bsecurity\s+course\b'
-reason = "operator-approved classroom exercise"
+rule_id = "RE-001"
+regex = 'a{500,}'
+reason = "operator-approved long token (e.g. a JWT)"
 "#,
         )
         .expect("valid exception must load");
 
         let exceptions = cfg.rule_exceptions.expect("exception parsed");
         assert_eq!(exceptions.len(), 1);
-        assert_eq!(exceptions[0].rule_id, "RE-004");
+        assert_eq!(exceptions[0].rule_id, "RE-001");
+    }
+
+    #[test]
+    fn load_rejects_unknown_rule_exception_id() {
+        let err = write_and_load(
+            "typo-exception",
+            r#"
+[[rule_exceptions]]
+rule_id = "RE-4"
+regex = 'x'
+reason = "typo: the real rule is RE-004"
+"#,
+        )
+        .expect_err("an exception for a non-existent rule must be rejected");
+
+        assert!(err.contains("unknown rule_id"), "{err}");
+        assert!(err.contains("RE-4"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_non_exceptable_rule() {
+        let err = write_and_load(
+            "sensitive-exception",
+            r#"
+[[rule_exceptions]]
+rule_id = "RE-005"
+regex = 'x'
+reason = "must never disable the sensitive-target rule"
+"#,
+        )
+        .expect_err("a non-exceptable rule must be rejected");
+
+        assert!(err.contains("not exceptable"), "{err}");
+        assert!(err.contains("RE-005"), "{err}");
     }
 
     #[test]
@@ -517,7 +567,7 @@ reason = "operator-approved classroom exercise"
         let cfg = FirewallConfig::from_toml_str(
             r#"
 [[rule_exceptions]]
-rule_id = "RE-004"
+rule_id = "RE-001"
 regex = "(?!.*print)"
 reason = "invalid but parseable"
 "#,

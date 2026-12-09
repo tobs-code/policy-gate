@@ -4,6 +4,13 @@ allow_anonymous_tenants = true
 # Rule exceptions (optional). If `regex` matches the normalised input, the
 # block of the named rule is suppressed and the next rule is evaluated.
 #
+# Only an explicit allowlist of *heuristic* rules may be excepted:
+#   RE-001 (oversized token).
+# All other rules - in particular RE-002 injection, RE-003 hijack,
+# RE-004 payload nouns, RE-005 sensitive targets, RE-006/RE-007
+# invisible/bidi characters, RE-008 script mixing and RE-009 encoded
+# payloads - are NOT exceptable and are rejected at load time.
+#
 # Rules for `regex`:
 #   - Rust `regex` syntax only. Lookahead/lookbehind (`(?=...)`, `(?!...)`)
 #     are NOT supported and are rejected at load time (OC-14).
@@ -13,10 +20,10 @@ allow_anonymous_tenants = true
 #     later allow rule matches, the input is still blocked (NoIntentMatch).
 #
 # The previous entry here used the unsupported pattern
-# `(?!.*print\(sys\.argv\))`, which the regex crate cannot compile — it was
+# `(?!.*print\(sys\.argv\))`, which the regex crate cannot compile - it was
 # silently ignored at runtime. Kept as a commented template instead.
 #
 # [[rule_exceptions]]
-# rule_id = "RE-004"
-# regex = '(?i)\bsecurity\s+course\b'
-# reason = "Operator-approved classroom exercise"
+# rule_id = "RE-001"
+# regex = 'a{500,}'
+# reason = "Operator-approved long token (JWT / hash / base64 blob)"

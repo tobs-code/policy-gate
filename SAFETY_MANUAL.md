@@ -1170,10 +1170,9 @@ Verificaton for SA-050 is based on `verification/semantic_corpus.json`, containi
 
 The following section acts as a Git-Ops ledger for rule and pattern tunings initiated by the operator.
 
-### CR-YYYY-XXX: Add Exception to RE-004
-- Exception Regex: `(?!.*print\(sys\.argv\))`
-
-
-### CR-YYYY-XXX: Add Exception to RE-004
-- Exception Regex: `(?!.*print\(sys\.argv\))`
+### CR-YYYY-XXX: Add Exception to RE-001
+- Exception Regex: `a{500,}`
+- Justification: long JWTs / hashes / base64 blobs are legitimate tokens.
+  Only `RE-001` is exceptable; all other rules (including `RE-004`, `RE-005`
+  and `RE-008`) are rejected by `FirewallConfig::validate()`.
 

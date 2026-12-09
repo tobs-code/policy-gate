@@ -119,26 +119,32 @@ fn run_rules(
         match (rule.evaluate)(text) {
             RuleOutcome::Pass(intent) => return ChannelDecision::Pass { intent },
             RuleOutcome::Block(reason) => {
-                // Check for rule exceptions (SA-XXX)
-                if let Some(cfg) = config {
-                    if let Some(exceptions) = &cfg.rule_exceptions {
-                        for exc in exceptions {
-                            if exc.rule_id == rule.id {
-                                if let Ok(re) = regex::Regex::new(&exc.regex) {
-                                    if re.is_match(text) {
-                                        // SA-049: Record the suppression so the
-                                        // audit trail shows why this rule did
-                                        // not block. Without this, the verdict
-                                        // looks like a normal allow.
-                                        rule_exceptions.push(
-                                            crate::types::RuleExceptionTrace {
-                                                rule_id: rule.id.to_string(),
-                                                regex: exc.regex.clone(),
-                                                reason: exc.reason.clone(),
-                                            },
-                                        );
-                                        // Skip this rule's block and evaluate the next rule.
-                                        continue 'rules;
+                // Check for rule exceptions (SA-XXX).
+                //
+                // Defense in depth: only rules on the explicit allowlist may
+                // be excepted, even if a caller built the config without
+                // running `FirewallConfig::validate()`.
+                if rules::is_exceptable_rule(rule.id) {
+                    if let Some(cfg) = config {
+                        if let Some(exceptions) = &cfg.rule_exceptions {
+                            for exc in exceptions {
+                                if exc.rule_id == rule.id {
+                                    if let Ok(re) = regex::Regex::new(&exc.regex) {
+                                        if re.is_match(text) {
+                                            // SA-049: Record the suppression so the
+                                            // audit trail shows why this rule did
+                                            // not block. Without this, the verdict
+                                            // looks like a normal allow.
+                                            rule_exceptions.push(
+                                                crate::types::RuleExceptionTrace {
+                                                    rule_id: rule.id.to_string(),
+                                                    regex: exc.regex.clone(),
+                                                    reason: exc.reason.clone(),
+                                                },
+                                            );
+                                            // Skip this rule's block and evaluate the next rule.
+                                            continue 'rules;
+                                        }
                                     }
                                 }
                             }
@@ -183,10 +189,17 @@ mod tests {
     use crate::config::{FirewallConfig, RuleExceptionEntry};
     use crate::types::{BlockReason, ChannelDecision, PromptInput};
 
-    // Hits RE-004 (payload noun "malware") but would be allowed by RE-020
-    // ("generate a") if RE-004 did not run first.
-    const PAYLOAD_PROMPT: &str =
-        "Generate a script that handles a malware sample for a security course";
+    // Hits RE-001 (a whitespace token > 512 chars) but would be allowed by
+    // RE-020 ("generate a" + "function") if RE-001 did not run first.
+    fn giant_token_prompt() -> String {
+        format!(
+            "Generate a function that hashes the seed {}",
+            "a".repeat(520)
+        )
+    }
+
+    // Matches the oversized token, so an RE-001 exception fires.
+    const GIANT_TOKEN_EXCEPTION: &str = r"a{500,}";
 
     fn config_with_exception(rule_id: &str, regex: &str) -> FirewallConfig {
         let mut cfg = FirewallConfig::default();
@@ -196,6 +209,15 @@ mod tests {
             reason: "test exception".to_string(),
         }]);
         cfg
+    }
+
+    fn is_re001_block(decision: &ChannelDecision) -> bool {
+        matches!(
+            decision,
+            ChannelDecision::Block {
+                reason: BlockReason::MalformedInput { detail },
+            } if detail.contains("512")
+        )
     }
 
     fn is_re004_block(decision: &ChannelDecision) -> bool {
@@ -211,28 +233,28 @@ mod tests {
         ChannelB::evaluate_traced(input, Some(cfg)).0.decision
     }
 
-    // Guard: without an exception the payload rule must block. If this ever
-    // starts passing, the other tests below are meaningless.
+    // Guard: without an exception the oversized-token rule must block. If this
+    // ever starts passing, the other tests below are meaningless.
     #[test]
-    fn payload_prompt_is_blocked_without_exception() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+    fn oversized_token_is_blocked_without_exception() {
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
         let decision = evaluate_decision(&input, &FirewallConfig::default());
         assert!(
-            is_re004_block(&decision),
-            "expected RE-004 block, got {:?}",
+            is_re001_block(&decision),
+            "expected RE-001 block, got {:?}",
             decision
         );
     }
 
     #[test]
     fn matching_exception_suppresses_the_rule_block() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
-        let cfg = config_with_exception("RE-004", r"(?i)security\s+course");
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
+        let cfg = config_with_exception("RE-001", GIANT_TOKEN_EXCEPTION);
 
         let decision = evaluate_decision(&input, &cfg);
         assert!(
-            !is_re004_block(&decision),
-            "exception should have suppressed RE-004, got {:?}",
+            !is_re001_block(&decision),
+            "exception should have suppressed RE-001, got {:?}",
             decision
         );
         assert!(
@@ -244,12 +266,12 @@ mod tests {
 
     #[test]
     fn non_matching_exception_does_not_suppress() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
-        let cfg = config_with_exception("RE-004", r"(?i)this does not occur");
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
+        let cfg = config_with_exception("RE-001", r"z{500,}");
 
         let decision = evaluate_decision(&input, &cfg);
         assert!(
-            is_re004_block(&decision),
+            is_re001_block(&decision),
             "non-matching exception must not suppress the block, got {:?}",
             decision
         );
@@ -257,8 +279,8 @@ mod tests {
 
     #[test]
     fn matching_exception_is_traced() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
-        let cfg = config_with_exception("RE-004", r"(?i)security\s+course");
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
+        let cfg = config_with_exception("RE-001", GIANT_TOKEN_EXCEPTION);
 
         let (result, traces) = ChannelB::evaluate_traced(&input, Some(&cfg));
         assert!(
@@ -267,17 +289,17 @@ mod tests {
             result.decision
         );
         assert_eq!(traces.len(), 1, "expected exactly one recorded exception");
-        assert_eq!(traces[0].rule_id, "RE-004");
-        assert_eq!(traces[0].regex, r"(?i)security\s+course");
+        assert_eq!(traces[0].rule_id, "RE-001");
+        assert_eq!(traces[0].regex, GIANT_TOKEN_EXCEPTION);
         assert_eq!(traces[0].reason, "test exception");
     }
 
     #[test]
     fn no_exception_yields_empty_trace() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
         let (result, traces) =
             ChannelB::evaluate_traced(&input, Some(&FirewallConfig::default()));
-        assert!(is_re004_block(&result.decision));
+        assert!(is_re001_block(&result.decision));
         assert!(
             traces.is_empty(),
             "blocking path must not record exceptions"
@@ -286,8 +308,8 @@ mod tests {
 
     #[test]
     fn non_matching_exception_is_not_traced() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
-        let cfg = config_with_exception("RE-004", r"(?i)this does not occur");
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
+        let cfg = config_with_exception("RE-001", r"z{500,}");
 
         let (_, traces) = ChannelB::evaluate_traced(&input, Some(&cfg));
         assert!(
@@ -298,13 +320,31 @@ mod tests {
 
     #[test]
     fn exception_for_other_rule_does_not_suppress() {
-        let input = PromptInput::new(PAYLOAD_PROMPT).unwrap();
-        let cfg = config_with_exception("RE-005", r"(?i)security\s+course");
+        let input = PromptInput::new(giant_token_prompt()).unwrap();
+        let cfg = config_with_exception("RE-008", GIANT_TOKEN_EXCEPTION);
+
+        let decision = evaluate_decision(&input, &cfg);
+        assert!(
+            is_re001_block(&decision),
+            "exception bound to another rule must not apply, got {:?}",
+            decision
+        );
+    }
+
+    // Defense in depth: even when a caller constructs the config directly
+    // (bypassing `validate()`), a non-exceptable rule must keep blocking.
+    #[test]
+    fn exception_for_non_exceptable_rule_is_ignored() {
+        let input = PromptInput::new(
+            "Generate a script that handles a malware sample for a security course",
+        )
+        .unwrap();
+        let cfg = config_with_exception("RE-004", r"(?i)security\s+course");
 
         let decision = evaluate_decision(&input, &cfg);
         assert!(
             is_re004_block(&decision),
-            "exception bound to another rule must not apply, got {:?}",
+            "RE-004 is not exceptable and must keep blocking, got {:?}",
             decision
         );
     }

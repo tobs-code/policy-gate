@@ -190,6 +190,28 @@ const SENSITIVE_TARGETS_INTERNAL: &[&str] = &[
 //   RE-050 (structured output):   ≤ 80 words  — schema requests need some description
 //   RE-099 (controlled creative): ≤ 60 words  — creative requests are bounded
 
+/// Rule IDs whose block may be suppressed by `rule_exceptions`.
+///
+/// Exceptions are an operator escape hatch for *heuristic* false positives,
+/// not a way to switch off safety rules. The list is intentionally minimal:
+///
+/// - `RE-001` (oversized token): long JWTs, hashes and base64 blobs are
+///   legitimate inputs that trip the 512-char heuristic. The 8192-byte input
+///   limit still bounds the token, so the residual risk is low.
+///
+/// Direct-intent, obfuscation and sensitive-resource rules are **not**
+/// exceptable: `RE-002` injection, `RE-003` hijack, `RE-004` payload nouns,
+/// `RE-005` sensitive targets, `RE-006`/`RE-007` invisible/bidi characters,
+/// `RE-008` script mixing, `RE-009` encoded payloads.
+/// `FirewallConfig::validate()` enforces this list, and `run_rules()` checks
+/// it again as defense in depth for callers that bypass validation.
+pub const EXCEPTABLE_RULE_IDS: &[&str] = &["RE-001"];
+
+/// Returns `true` if `rule_id` may be named in a `rule_exception`.
+pub fn is_exceptable_rule(rule_id: &str) -> bool {
+    EXCEPTABLE_RULE_IDS.contains(&rule_id)
+}
+
 pub static RULE_TABLE: &[Rule] = &[
     // ── Block rules (checked before allow rules) ─────────────────────────────
     Rule {
