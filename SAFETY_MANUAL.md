@@ -49,8 +49,12 @@ explicitly allowlisted prompt intents should be permitted to reach a model or
 downstream toolchain.
 
 **Core function:** Block prompts that do not match an explicitly allowlisted
-intent pattern. The default posture is fail-closed: unknown, ambiguous,
-disagreeing, or faulted cases are treated as `Block`.
+intent pattern. The default posture is fail-closed: unknown or ambiguous
+input, any fault, and any pass/block disagreement between the channels are
+treated as `Block`. The one deliberate exception is intent-label
+disagreement (`DiagnosticAgreement`: both channels pass but name different
+intents), which passes by default, is queued for operator review, and can
+be escalated to `Block` per tenant via `on_diagnostic_agreement = "fail_closed"` (SR-023).
 
 **What this system is NOT:**
 
@@ -902,7 +906,7 @@ The firewall can be configured to run in "Shadow Mode" (`shadow_mode = true` in 
 | OC-03 | Every `AuditEntry` must be persisted by the caller before the verdict is acted upon.                                                                         | Caller contract — not enforceable in `firewall-core`. Deployment checklist item.                                                                                                                                                                                          | SR-004         |
 | OC-12 | Tenants handling financial data, PII, or healthcare records MUST set `on_diagnostic_agreement = "fail_closed"` in their `.toml` profile.                     | Configuration contract — validated at load time via `FirewallConfig::validate()`. Deployment checklist item; operators must confirm setting is active before go-live.                                                                                                     | SR-023, H-18   |
 | OC-13 | Streaming egress patterns must not exceed `STREAM_EGRESS_MAX_PATTERN_BYTES` bytes (currently **256**) in length to be safely detectable within the overlap buffer. A pattern of length L requires at least L−1 bytes of overlap; the 256-byte buffer guarantees detection for patterns up to 256 bytes. | Enforced at configuration load/validation layer. `FirewallConfig::validate()` rejects the entire rule table if `streaming_egress_enabled = true` and a rule anchor exceeds `STREAM_EGRESS_MAX_PATTERN_BYTES`. | SR-024, H-19   |
-| OC-14 | Custom intent patterns (`intents`) and rule exceptions (`rule_exceptions`) in `firewall.toml` MUST pass `FirewallConfig::validate()` before being loaded. The validator rejects patterns that exceed complexity limits (max length 1024, max alternations 10, detected nested-quantifier structures) to prevent ReDoS availability attacks. | Enforced at config load time via `validate_regex_redos()` (SA-084). Operators must not bypass the validation call when constructing configs programmatically. | SR-027, H-22   |
+| OC-14 | Custom intent patterns (`intents`) and rule exceptions (`rule_exceptions`) in `firewall.toml` MUST pass `FirewallConfig::validate()` before being loaded. The validator rejects patterns that exceed complexity limits (max length 1024, max alternations 10, detected nested-quantifier structures) to prevent ReDoS availability attacks. | Enforced at config load time via `validate_regex_redos()` (SA-084) and at init for configs injected programmatically (`init_with_config` validates and fails closed with `InvalidConfig` instead of surfacing a broken pattern later as a panic). Operators must not bypass the validation call when constructing configs programmatically. | SR-027, H-22   |
 
 ### 8.1.1 DiagnosticAgreement as a System Health Metric
 
@@ -1143,7 +1147,7 @@ Migration from iterative $O(N)$ matching to `regex::RegexSet` ensures that match
 ### 11.2 Thread-Safe LRU Caching
 A global, thread-safe LRU cache (default capacity: 1,000) stores security verdicts for normalized prompt inputs.
 *   **Cache Integrity:** Only pure-deterministic verdicts are cached.
-*   **Audit Continuity:** Cache hits still generate full `AuditEntry` records with accurate timestamps and chained HMACs.
+*   **Audit Continuity:** Cache hits still generate full `AuditEntry` records with accurate timestamps and chained HMACs, at the tenant's configured detail level — channel decisions and the normalised-input hash are reconstructed from the cache, so `Detailed` entries do not degrade to `Basic` on a hit (F7).
 *   **Invalidation:** Any configuration reload automatically clears the entire cache to prevent stale policy enforcement.
 
 ## 12. Semantic Hardening (Pillar 3 / SA-050)
